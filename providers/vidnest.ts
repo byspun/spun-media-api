@@ -8,7 +8,7 @@
 
 import { attachSubtitles } from './internal/normalizer.js';
 import { detectFormat, isSafeHttpUrl, normalizeQuality, uniqueBy } from './internal/utils.js';
-import type { MovieProviderInput, TvProviderInput, RawStream, RawSubtitle } from './internal/types.js';
+import type { MovieProviderInput, SeriesProviderInput, RawStream, RawSubtitle } from './internal/types.js';
 
 const API_BASE = 'https://new.vidnest.fun';
 const BASE_URL = 'https://vidnest.fun';
@@ -106,7 +106,7 @@ function collectServerUrls(rawUrl: string, qualityHint?: string): { url: string;
   return out;
 }
 
-function isTvInput(input: MovieProviderInput | TvProviderInput): input is TvProviderInput {
+function isSeriesInput(input: MovieProviderInput | SeriesProviderInput): input is SeriesProviderInput {
   return 'season' in input && 'episode' in input;
 }
 
@@ -114,12 +114,12 @@ function isTvInput(input: MovieProviderInput | TvProviderInput): input is TvProv
 async function fetchServer(
   serverPath: string,
   tmdbId: number,
-  type: 'movie' | 'tv',
+  type: 'movie' | 'series',
   season?: number,
   episode?: number,
 ): Promise<any | null> {
   try {
-    const endpoint = type === 'tv'
+    const endpoint = type === 'series'
       ? `${serverPath}/tv/${tmdbId}/${season}/${episode}`
       : `${serverPath}/movie/${tmdbId}`;
     const { url: signedUrl, nonce } = withNonce(`${API_BASE}/${endpoint}`);
@@ -149,7 +149,7 @@ async function fetchServer(
 /** Fetches external subtitles when a server payload carries none. */
 async function fetchExternalSubtitles(
   tmdbId: number,
-  type: 'movie' | 'tv',
+  type: 'movie' | 'series',
   season?: number,
   episode?: number,
 ): Promise<RawSubtitle[]> {
@@ -158,7 +158,7 @@ async function fetchExternalSubtitles(
   // 1. Try Wyzie subtitles
   try {
     let url = `https://sub.wyzie.io/search?id=${tmdbId}&key=wyzie-bdc33980f1590134693cda293930eade`;
-    if (type === 'tv' && season != null && episode != null) url += `&season=${season}&episode=${episode}`;
+    if (type === 'series' && season != null && episode != null) url += `&season=${season}&episode=${episode}`;
     const res = await fetch(url, {
       headers: { 'User-Agent': UA },
       signal: AbortSignal.timeout(4_000),
@@ -184,7 +184,7 @@ async function fetchExternalSubtitles(
   // 2. Fallback to VDRK subtitles
   if (subtitles.length === 0) {
     try {
-      const url = type === 'tv'
+      const url = type === 'series'
         ? `https://sub.vdrk.site/v2/tv/${tmdbId}/${season}/${episode}`
         : `https://sub.vdrk.site/v2/movie/${tmdbId}`;
       const res = await fetch(url, {
@@ -213,10 +213,10 @@ async function fetchExternalSubtitles(
   return uniqueBy(subtitles, s => s.url);
 }
 
-export async function getVidnestStreams(input: MovieProviderInput | TvProviderInput): Promise<RawStream[]> {
+export async function getVidnestStreams(input: MovieProviderInput | SeriesProviderInput): Promise<RawStream[]> {
   try {
-    const isTv = isTvInput(input);
-    const type = isTv ? 'tv' : 'movie';
+    const isSeries = isSeriesInput(input);
+    const type = isSeries ? 'series' : 'movie';
 
     if (!input.tmdb_id) return [];
 
@@ -224,8 +224,8 @@ export async function getVidnestStreams(input: MovieProviderInput | TvProviderIn
     const results = await Promise.allSettled(
       SERVERS.map(s => fetchServer(
         s.path, input.tmdb_id, type,
-        isTv ? input.season : undefined,
-        isTv ? input.episode : undefined,
+        isSeries ? input.season : undefined,
+        isSeries ? input.episode : undefined,
       )),
     );
 
@@ -313,7 +313,7 @@ export async function getVidnestStreams(input: MovieProviderInput | TvProviderIn
     // Fetch external subtitles only when no server attached any
     let allSubs = subtitles;
     if (allSubs.length === 0) {
-      allSubs = await fetchExternalSubtitles(input.tmdb_id, type, isTv ? input.season : undefined, isTv ? input.episode : undefined);
+      allSubs = await fetchExternalSubtitles(input.tmdb_id, type, isSeries ? input.season : undefined, isSeries ? input.episode : undefined);
     }
 
     return attachSubtitles(uniqueBy(streams, s => `${s.url}:${s.quality}`), allSubs);

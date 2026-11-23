@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { fetchJson, getAniListMedia, sleep } from './internal/http.js';
 import { isSafeHttpUrl, detectFormat, normalizeQuality } from './internal/utils.js';
-import type { AnimeProviderInput, MovieProviderInput, TvProviderInput, RawStream, RawDownload } from './internal/types.js';
+import type { AnimeProviderInput, MovieProviderInput, SeriesProviderInput, RawStream, RawDownload } from './internal/types.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MKissa provider — GraphQL API with crypto handshake
@@ -1011,7 +1011,7 @@ export async function getMkissaStreams(input: AnimeProviderInput): Promise<RawSt
   }
 }
 
-export async function getMkissaDownloads(input: MovieProviderInput | TvProviderInput, _tmdbApiKey: string): Promise<RawDownload[]> {
+export async function getMkissaDownloads(input: MovieProviderInput | SeriesProviderInput, _tmdbApiKey: string): Promise<RawDownload[]> {
   // MKissa is an anime streaming provider; download support is not available via the GraphQL API.
   return [];
 }

@@ -4,7 +4,7 @@
 
 import { detectFormat, isSafeHttpUrl, normalizeQuality, uniqueBy } from './internal/utils.js';
 import { attachSubtitles } from './internal/normalizer.js';
-import type { MovieProviderInput, TvProviderInput, RawStream, RawSubtitle } from './internal/types.js';
+import type { MovieProviderInput, SeriesProviderInput, RawStream, RawSubtitle } from './internal/types.js';
 
 const API = 'https://api.framextv.tech';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36';
@@ -33,19 +33,19 @@ async function apiJson(path: string): Promise<Record<string, unknown>> {
   return res.json() as Promise<Record<string, unknown>>;
 }
 
-function isTvInput(input: MovieProviderInput | TvProviderInput): input is TvProviderInput {
+function isSeriesInput(input: MovieProviderInput | SeriesProviderInput): input is SeriesProviderInput {
   return 'season' in input && 'episode' in input;
 }
 
-export async function getFramextvStreams(input: MovieProviderInput | TvProviderInput): Promise<RawStream[]> {
+export async function getFramextvStreams(input: MovieProviderInput | SeriesProviderInput): Promise<RawStream[]> {
   try {
-    const isTv = isTvInput(input);
-    const type = isTv ? 'tv' : 'movie';
+    const isSeries = isSeriesInput(input);
+    const type = isSeries ? 'series' : 'movie';
 
     if (!input.tmdb_id) return [];
 
     const params = new URLSearchParams({ type, id: String(input.tmdb_id) });
-    if (isTv) {
+    if (isSeries) {
       params.set('season', String(input.season));
       params.set('episode', String(input.episode));
     }

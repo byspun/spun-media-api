@@ -88,7 +88,7 @@ export function buildDownloadResponse(
     spun_id: finalId,
     title,
     type,
-    downloads: batch && type !== 'movie' && groupedOutput.length ? groupedOutput : flat,
+    downloads: batch && type !== 'movies' && groupedOutput.length ? groupedOutput : flat,
     subtitles: mergeSubtitles(subtitles),
   };
 }

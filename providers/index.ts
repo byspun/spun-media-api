@@ -1,11 +1,11 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import 'dotenv/config';
-import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { buildDownloadResponse, buildStreamResponse, attachedSubtitles } from './internal/normalizer.js';
 import { recordFailure, recordSuccess, isHealthy, getHealthRecords, healthMonitor } from './internal/health.js';
-import type { AnimeProviderInput, MovieProviderInput, ProviderCategory, ProviderHealthRecord, ProviderId, RawDownload, RawStream, RawSubtitle, TvProviderInput } from './internal/types.js';
+import type { ProviderCategory, ProviderHealthRecord, ProviderId, ProviderInput, RawDownload, RawStream, RawSubtitle } from './internal/types.js';
+import { resolveTitle, type ResolvedTitle, type IdSystem } from './internal/resolver.js';
+import { readManifestEntries, checkProviderIdsFreshness, type ManifestProviderEntry } from './internal/manifest.js';
 import { providerLogger, startProviderLogArchiver, flushProviderLogs } from './internal/logging.js';
 
 const app = Fastify({ logger: false, trustProxy: true });
@@ -60,7 +60,7 @@ function safeProviderError(error: unknown): string {
 // registered here. Conflicts are detected once at startup and never crash the layer.
 // ─────────────────────────────────────────────────────────────────────────────
 
-type MediaType = 'movie' | 'tv' | 'anime';
+type MediaType = 'movies' | 'series' | 'anime';
 type ManifestMediaType = 'movies' | 'series' | 'anime';
 type Capability = 'streaming' | 'downloading' | 'subtitle';
 
@@ -69,22 +69,10 @@ const PRIORITY_FIELD: Record<Exclude<Capability, 'subtitle'>, 'priority_stream' 
   downloading: 'priority_download',
 };
 
-interface ManifestProviderEntry {
-  name: string;
-  module: string;
-  enabled: boolean;
-  type?: unknown;
-  capabilities?: unknown;
-  supportedIds?: unknown;
-  priority_stream?: unknown;
-  priority_download?: unknown;
-  priority_subtitles?: unknown;
-}
-
 /** Interface for testing a single provider without fallback (used by the health monitor). */
 export interface ProviderTester {
-  testStream: (name: ProviderId, fixture: { type: 'movie' | 'tv' | 'anime'; anilist_id?: number; tmdb_id?: number; title: string; episode?: number }) => Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }>;
-  testDownload: (name: ProviderId, fixture: { type: 'movie' | 'tv' | 'anime'; tmdb_id?: number; title: string; season?: number; episode?: number }) => Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }>;
+  testStream: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; anilist_id?: number; tmdb_id?: number; title: string; episode?: number }) => Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }>;
+  testDownload: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; tmdb_id?: number; title: string; season?: number; episode?: number }) => Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }>;
 }
 
 interface ScheduledProvider {
@@ -99,38 +87,9 @@ const VALID_CAPABILITIES = ['streaming', 'downloading', 'subtitle'];
 const VALID_ID_SYSTEMS = ['tmdb', 'imdb', 'anilist', 'mal', 'moviebox'];
 
 function manifestTypeToCategory(value: ManifestMediaType): MediaType {
-  if (value === 'movies') return 'movie';
-  if (value === 'series') return 'tv';
+  if (value === 'movies') return 'movies';
+  if (value === 'series') return 'series';
   return 'anime';
-}
-
-/** Strips // line comments from JSONC while leaving string literals intact. */
-function stripJsonComments(raw: string): string {
-  let out = '';
-  let inString = false;
-  let inLineComment = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    const next = raw[i + 1];
-    if (inLineComment) {
-      if (ch === '\n') { inLineComment = false; out += ch; }
-      continue;
-    }
-    if (!inString && ch === '/' && next === '/') { inLineComment = true; i++; continue; }
-    if (ch === '"' && raw[i - 1] !== '\\') inString = !inString;
-    out += ch;
-  }
-  return out;
-}
-
-function readManifestEntries(): ManifestProviderEntry[] {
-  const manifestPath = fileURLToPath(new URL('./manifest.json', import.meta.url));
-  const raw = fs.readFileSync(manifestPath, 'utf8');
-  const parsed = JSON.parse(stripJsonComments(raw)) as { providers?: ManifestProviderEntry[] };
-  if (!Array.isArray(parsed.providers)) {
-    throw new Error('manifest.json must contain a top-level "providers" array');
-  }
-  return parsed.providers;
 }
 
 class ProviderRegistry {
@@ -303,6 +262,11 @@ const registry = new ProviderRegistry();
 registry.load();
 providerLogger.info('manifest', `Provider manifest loaded — registered: ${registry.getRegisteredNames().join(', ') || '(none)'}`);
 
+// Catch a stale ProviderId union early: if the manifest changed but
+// internal/providerIds.ts was not regenerated, warn loudly (dev only).
+const providerIdsWarning = checkProviderIdsFreshness();
+if (providerIdsWarning) providerLogger.warn('manifest', providerIdsWarning);
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Dynamic provider loading
 //
@@ -377,11 +341,11 @@ function providerConfig(name: ProviderId): unknown {
 // provider's health is measured independently.
 // ─────────────────────────────────────────────────────────────────────────────
 
-interface MovieFixture { type: 'movie'; tmdb_id?: number; title: string; year?: number }
-interface TvFixture { type: 'tv'; tmdb_id?: number; title: string; season?: number; episode?: number }
+interface MovieFixture { type: 'movies'; tmdb_id?: number; title: string; year?: number }
+interface SeriesFixture { type: 'series'; tmdb_id?: number; title: string; season?: number; episode?: number }
 interface AnimeFixture { type: 'anime'; anilist_id?: number; title: string; episode?: number; dub?: boolean }
 
-function eligibleForTest(provider: ScheduledProvider, fixture: MovieFixture | TvFixture | AnimeFixture): boolean {
+function eligibleForTest(provider: ScheduledProvider, fixture: MovieFixture | SeriesFixture | AnimeFixture): boolean {
   if (fixture.type === 'anime') return fixture.anilist_id !== undefined;
   const hasTmdb = fixture.tmdb_id !== undefined;
   if (!hasTmdb) return false;
@@ -389,7 +353,7 @@ function eligibleForTest(provider: ScheduledProvider, fixture: MovieFixture | Tv
 }
 
 export const providerTester: ProviderTester = {
-  async testStream(name: ProviderId, fixture: AnimeFixture | MovieFixture | TvFixture): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
+  async testStream(name: ProviderId, fixture: AnimeFixture | MovieFixture | SeriesFixture): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
     const category = fixture.type as MediaType;
     const ordered = registry.getOrdered(category, 'streaming');
     const provider = ordered.find(p => p.name === name);
@@ -410,7 +374,7 @@ export const providerTester: ProviderTester = {
     }
   },
 
-  async testDownload(name: ProviderId, fixture: MovieFixture | TvFixture): Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }> {
+  async testDownload(name: ProviderId, fixture: MovieFixture | SeriesFixture): Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }> {
     const category = fixture.type as MediaType;
     const ordered = registry.getOrdered(category, 'downloading');
     const provider = ordered.find(p => p.name === name);
@@ -437,46 +401,6 @@ export const providerTester: ProviderTester = {
 
 function auth(request: any): boolean {
   return Boolean(env.internalsKey) && request.headers['x-internals-key'] === env.internalsKey;
-}
-
-function input(q: any): any {
-  const type = String(q.type);
-  const movieboxId = q.moviebox_id !== undefined && /^\d+$/.test(String(q.moviebox_id))
-    ? String(q.moviebox_id)
-    : null;
-
-  if (type === 'anime') {
-    return {
-      type,
-      anilist_id: Number(q.anilist_id),
-      mal_id: q.mal_id ? Number(q.mal_id) : null,
-      title: String(q.title),
-      episode: Number(q.episode ?? 1),
-      dub: String(q.audio ?? '').toLowerCase() === 'dub',
-    } as AnimeProviderInput & { type: 'anime' };
-  }
-
-  if (type === 'tv') {
-    return {
-      type,
-      tmdb_id: Number(q.tmdb_id),
-      moviebox_id: movieboxId,
-      imdb_id: q.imdb_id ?? null,
-      title: String(q.title),
-      year: q.year ? Number(q.year) : null,
-      season: Number(q.season ?? 1),
-      episode: Number(q.episode ?? 1),
-    } as TvProviderInput & { type: 'tv' };
-  }
-
-  return {
-    type,
-    tmdb_id: Number(q.tmdb_id),
-    moviebox_id: movieboxId,
-    imdb_id: q.imdb_id ?? null,
-    title: String(q.title),
-    year: q.year ? Number(q.year) : null,
-  } as MovieProviderInput & { type: 'movie' };
 }
 
 /** Mirrors the original per-request gating: which registered providers may run for this input. */
@@ -608,20 +532,104 @@ app.get('/health', async () => {
   return healthMonitor.getHealthSummary();
 });
 
-app.get('/stream', async (request, reply) => {
-  const q: any = request.query;
-  const value = input(q);
-  const identifierValid = value.type === 'anime'
-    ? Number.isFinite(value.anilist_id)
-    : Number.isFinite(value.tmdb_id);
-  if (!value.title || !identifierValid) {
-    return reply.code(400).send({
-      code: 'BAD_REQUEST',
-      error: 'Malformed request',
-      description: 'The content request is incomplete.',
-      action: 'Retry with a resolved title and identifier.',
-    });
+// ─────────────────────────────────────────────────────────────────────────────
+// REST endpoints
+//
+//   GET /stream/:type/:idSystem/:id
+//   GET /download/:type/:idSystem/:id
+//   GET /subtitles/:type/:idSystem/:id
+//   GET /stream/:type/search?title=&year=&season=&episode=&language=
+//   GET /download/:type/search?...
+//   GET /subtitles/:type/search?...
+//
+// The path vocabulary is movies | series | anime (matching the manifest). ID
+// routes resolve title/year internally (internal/resolver.ts) so the caller
+// supplies only an ID; search routes take title/year directly. The `search`
+// segment is positional with :idSystem and is disambiguated in the handler.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const VALID_PATH_TYPES = ['movies', 'series', 'anime'] as const;
+const ROUTE_ID_SYSTEMS = ['tmdb', 'imdb', 'anilist', 'mal'] as const;
+type PathType = typeof VALID_PATH_TYPES[number];
+
+/** movies → movie, series → series, anime → anime. */
+function pathTypeToCategory(value: string): MediaType | null {
+  if (value === 'movies') return 'movies';
+  if (value === 'series') return 'series';
+  if (value === 'anime') return 'anime';
+  return null;
+}
+
+/** Anime language (audio preference) → dub flag. Defaults to sub. */
+function languageToDub(language: string | undefined): boolean {
+  return String(language ?? '').toLowerCase() === 'dub';
+}
+
+interface RouteContext {
+  type: PathType;
+  category: MediaType;
+  query: Record<string, string | undefined>;
+}
+
+/** Validates the shared :type segment and parses query params. Returns an error string or a context. */
+function parseRoute(request: any): RouteContext | string {
+  const params = request.params as Record<string, string>;
+  const type = String(params.type ?? '').toLowerCase();
+  if (!(VALID_PATH_TYPES as readonly string[]).includes(type)) {
+    return `Unknown media type "${params.type}" — valid: ${VALID_PATH_TYPES.join(', ')}.`;
   }
+  return { type: type as PathType, category: pathTypeToCategory(type)!, query: request.query as Record<string, string | undefined> };
+}
+
+/** Builds a provider input from a resolved title + route context, or an error string. */
+function buildInput(ctx: RouteContext, resolved: ResolvedTitle): ProviderInput | string {
+  if (ctx.category === 'anime') {
+    // Search routes may supply only a title with no AniList/MAL id yet; use 0 as
+    // a "match by title" sentinel so title-only anime providers still run.
+    const anilistId = resolved.anilist_id ?? 0;
+    return {
+      type: 'anime',
+      anilist_id: anilistId,
+      mal_id: resolved.mal_id ?? null,
+      title: resolved.title,
+      episode: parseEpisode(ctx.query.episode),
+      dub: languageToDub(ctx.query.language),
+    };
+  }
+
+  // tmdb_id 0 is a "match by title" sentinel for search routes; ID routes always
+  // arrive here with a resolved tmdb_id (failures return 404 before this point).
+  const base = {
+    tmdb_id: resolved.tmdb_id ?? 0,
+    imdb_id: resolved.imdb_id ?? null,
+    title: resolved.title,
+    year: resolved.year,
+  };
+
+  if (ctx.category === 'series') {
+    const { season, episode } = parseSeasonEpisode(ctx.query);
+    return { type: 'series', ...base, season, episode };
+  }
+  return { type: 'movies', ...base };
+}
+
+function parseEpisode(value: string | undefined): number {
+  const n = Number(value ?? 1);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 1;
+}
+
+function parseSeasonEpisode(query: Record<string, string | undefined>): { season: number; episode: number } {
+  const season = Number(query.season ?? 1);
+  const episode = Number(query.episode ?? 1);
+  return {
+    season: Number.isFinite(season) && season > 0 ? Math.trunc(season) : 1,
+    episode: Number.isFinite(episode) && episode > 0 ? Math.trunc(episode) : 1,
+  };
+}
+
+// ── Shared dispatchers: take a provider input, run the existing fallback chain. ──
+
+async function dispatchStream(value: ProviderInput, reply: any): Promise<Response> {
   const result = await streamFor(value);
   if (!result.streams.length) {
     return reply.code(503).send({
@@ -631,20 +639,10 @@ app.get('/stream', async (request, reply) => {
       action: 'Try again later or select another title.',
     });
   }
-  return reply.send(buildStreamResponse(String(q.spun_id), value.title, value.type, result.streams, result.subtitles));
-});
+  return reply.send(buildStreamResponse('', value.title, value.type as ProviderCategory, result.streams, result.subtitles));
+}
 
-app.get('/download', async (request, reply) => {
-  const q: any = request.query;
-  const value = input(q);
-  if (!value.title) {
-    return reply.code(400).send({
-      code: 'BAD_REQUEST',
-      error: 'Malformed request',
-      description: 'The content request is incomplete.',
-      action: 'Retry with a resolved title and identifier.',
-    });
-  }
+async function dispatchDownload(value: ProviderInput, reply: any, query: Record<string, string | undefined>): Promise<Response> {
   const result = await downloadsFor(value);
   if (!result.downloads.length) {
     return reply.code(503).send({
@@ -654,9 +652,134 @@ app.get('/download', async (request, reply) => {
       action: 'Try again later or choose another quality.',
     });
   }
-  const batch = value.type !== 'movie' && !q.season && !q.episode;
-  return reply.send(buildDownloadResponse(String(q.spun_id), value.title, value.type, result.downloads, result.subtitles, batch));
-});
+  // Group series downloads only when neither season nor episode was specified.
+  const batch = value.type === 'series' && !query.season && !query.episode;
+  return reply.send(buildDownloadResponse('', value.title, value.type as ProviderCategory, result.downloads, result.subtitles, batch));
+}
+
+// ── Capability registrars. Each wires the ID route + the search route. ──
+
+function registerCapability(
+  capability: 'stream' | 'download' | 'subtitles',
+  dispatch: (value: ProviderInput, reply: any, query: Record<string, string | undefined>) => Promise<Response>,
+): void {
+  const path = capability === 'subtitles' ? '/subtitles' : `/${capability}`;
+
+  // ID-based: /<cap>/:type/:idSystem/:id
+  app.get(`${path}/:type/:idSystem/:id`, async (request, reply) => {
+    if (capability === 'subtitles') return reply.send(buildStreamResponse('', '', 'movies', [], [])); // subtitles wired in a later session
+    const parsed = parseRoute(request);
+    if (typeof parsed === 'string') return reply.code(400).send(badRequest(parsed));
+    const params = request.params as Record<string, string>;
+    const idSystem = String(params.idSystem ?? '').toLowerCase();
+    if (!(ROUTE_ID_SYSTEMS as readonly string[]).includes(idSystem)) {
+      return reply.code(400).send(badRequest(`Unknown id system "${params.idSystem}" — valid: ${ROUTE_ID_SYSTEMS.join(', ')}.`));
+    }
+    if (!params.id || !params.id.trim()) return reply.code(400).send(badRequest('Missing content id.'));
+
+    const resolved = await resolveTitle(parsed.category, idSystem as IdSystem, String(params.id), env.tmdbKey);
+    if (!resolved) {
+      return reply.code(404).send({
+        code: 'NOT_FOUND',
+        error: 'Content not found',
+        description: `No ${parsed.type} matched ${idSystem}/${params.id}.`,
+        action: 'Check the id and id system, or use the search endpoint.',
+      });
+    }
+    const built = buildInput(parsed, resolved);
+    if (typeof built === 'string') return reply.code(400).send(badRequest(built));
+    return dispatch(built, reply, parsed.query);
+  });
+
+  // Search-based: /<cap>/:type/search?title=&year=
+  app.get(`${path}/:type/search`, async (request, reply) => {
+    if (capability === 'subtitles') return reply.send(buildStreamResponse('', '', 'movies', [], [])); // subtitles wired in a later session
+    const parsed = parseRoute(request);
+    if (typeof parsed === 'string') return reply.code(400).send(badRequest(parsed));
+    const title = String(parsed.query.title ?? '').trim();
+    if (!title) return reply.code(400).send(badRequest('Missing required "title" query parameter.'));
+
+    const year = parsed.query.year ? Number(parsed.query.year) : null;
+    const resolved: ResolvedTitle = {
+      title,
+      year: Number.isFinite(year ?? NaN) ? year : null,
+      tmdb_id: Number(parsed.query.tmdb_id) || null,
+      imdb_id: parsed.query.imdb_id ?? null,
+      anilist_id: Number(parsed.query.anilist_id) || null,
+      mal_id: Number(parsed.query.mal_id) || null,
+    };
+
+    // Resolve whatever ids we can from the title so id-based providers stay
+    // eligible, but never require it — title-only providers (daratech) still run
+    // when no upstream id is found.
+    if (parsed.category === 'anime') {
+      if (resolved.anilist_id == null) resolved.anilist_id = await resolveAnimeIdByTitle(title);
+      if (resolved.anilist_id == null && resolved.mal_id == null) {
+        // No anime id at all: title-only anime providers may still match.
+      }
+    } else if (resolved.tmdb_id == null) {
+      resolved.tmdb_id = await resolveTmdbIdByTitle(title, year, parsed.category);
+    }
+
+    const built = buildInput(parsed, resolved);
+    if (typeof built === 'string') return reply.code(400).send(badRequest(built));
+    return dispatch(built, reply, parsed.query);
+  });
+}
+
+function badRequest(description: string) {
+  return { code: 'BAD_REQUEST', error: 'Malformed request', description, action: 'Check the request parameters and retry.' };
+}
+
+function titleNotFound(title: string) {
+  return { code: 'NOT_FOUND', error: 'Content not found', description: `No match for "${title}".`, action: 'Try a different title or year.' };
+}
+
+// Best-effort TMDB id lookup by title (+ optional year) for the search route.
+// Returns null when TMDB is unreachable or has no match; title-only providers
+// still run via the tmdb_id 0 sentinel in buildInput.
+async function resolveTmdbIdByTitle(title: string, year: number | null, category: MediaType): Promise<number | null> {
+  if (!env.tmdbKey) return null;
+  const seg = category === 'series' ? 'tv' : 'movie';
+  try {
+    const params = new URLSearchParams({ api_key: env.tmdbKey, query: title });
+    if (year) params.set('year', String(year));
+    const res = await fetch(`https://api.themoviedb.org/3/search/${seg}?${params.toString()}`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return null;
+    const data = await res.json() as any;
+    const id = data?.results?.[0]?.id;
+    return Number.isFinite(id) ? Number(id) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Best-effort AniList id lookup by title for the anime search route.
+async function resolveAnimeIdByTitle(title: string): Promise<number | null> {
+  try {
+    const res = await fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        query: 'query($q:String){Page(perPage:1){media(search:$q,type:ANIME){id}}}',
+        variables: { q: title },
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const payload = await res.json() as any;
+    const id = payload?.data?.Page?.media?.[0]?.id;
+    return Number.isFinite(id) ? Number(id) : null;
+  } catch {
+    return null;
+  }
+}
+
+registerCapability('stream', dispatchStream);
+registerCapability('download', dispatchDownload);
+registerCapability('subtitles', async (value, reply) => reply.send(buildStreamResponse('', value.title, value.type as ProviderCategory, [], [])));
 
 app.post('/admin/logs/flush', async (_request, reply) => {
   const result = await flushProviderLogs();

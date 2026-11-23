@@ -8,7 +8,7 @@
 import { createDecipheriv, randomBytes } from 'node:crypto';
 import { attachSubtitles } from './internal/normalizer.js';
 import { detectFormat, isSafeHttpUrl, normalizeQuality, uniqueBy } from './internal/utils.js';
-import type { MovieProviderInput, TvProviderInput, RawStream, RawSubtitle } from './internal/types.js';
+import type { MovieProviderInput, SeriesProviderInput, RawStream, RawSubtitle } from './internal/types.js';
 
 const DEFAULT_GATEWAY = 'https://api.wing.st';
 const APPROVED_GATEWAYS = new Set(['https://api.wing.st', 'https://api.shegu.st']);
@@ -185,13 +185,13 @@ function normalizeSubtitles(value: unknown): RawSubtitle[] {
 
 /** Fetches the wing.st subtitle list, ranked English-first with duplicates capped. */
 async function fetchWingSubtitles(
-  type: 'movie' | 'tv',
+  type: 'movie' | 'series',
   tmdbId: number,
   season?: number,
   episode?: number,
 ): Promise<RawSubtitle[]> {
   const params = new URLSearchParams({ type, tmdb: String(tmdbId) });
-  if (type === 'tv') {
+  if (type === 'series') {
     params.set('season', String(season ?? 1));
     params.set('episode', String(episode ?? 1));
   }
@@ -228,7 +228,7 @@ async function fetchWingSubtitles(
   return out;
 }
 
-function isTvInput(input: MovieProviderInput | TvProviderInput): input is TvProviderInput {
+function isSeriesInput(input: MovieProviderInput | SeriesProviderInput): input is SeriesProviderInput {
   return 'season' in input && 'episode' in input;
 }
 
@@ -237,11 +237,11 @@ function isTvInput(input: MovieProviderInput | TvProviderInput): input is TvProv
  * server in the list is tried independently and failures are collected so the
  * error message names every attempted server.
  */
-export async function getCinejoyStreams(input: MovieProviderInput | TvProviderInput): Promise<RawStream[]> {
+export async function getCinejoyStreams(input: MovieProviderInput | SeriesProviderInput): Promise<RawStream[]> {
   try {
     if (!input.tmdb_id) return [];
-    const isTv = isTvInput(input);
-    const type: 'movie' | 'tv' = isTv ? 'tv' : 'movie';
+    const isSeries = isSeriesInput(input);
+    const type: 'movie' | 'series' = isSeries ? 'series' : 'movie';
 
     const gateway = gatewayUrl(process.env.CINEJOY_GATEWAY || DEFAULT_GATEWAY);
 
@@ -261,13 +261,13 @@ export async function getCinejoyStreams(input: MovieProviderInput | TvProviderIn
 
     // Base payload shared by every server attempt.
     const payload: Record<string, string> = { tmdb: String(input.tmdb_id) };
-    if (type === 'tv') {
-      payload.season = String((input as TvProviderInput).season ?? 1);
-      payload.episode = String((input as TvProviderInput).episode ?? 1);
+    if (type === 'series') {
+      payload.season = String((input as SeriesProviderInput).season ?? 1);
+      payload.episode = String((input as SeriesProviderInput).episode ?? 1);
     }
     if (input.title?.trim()) payload.title = input.title.trim();
     if (input.year != null) payload.year = String(input.year);
-    const mediaType = type === 'tv' ? 'series' : 'movie';
+    const mediaType = type === 'series' ? 'series' : 'movie';
 
     const responses: unknown[] = [];
     const failures: string[] = [];
@@ -321,7 +321,7 @@ export async function getCinejoyStreams(input: MovieProviderInput | TvProviderIn
     // Subtitles: embedded in the first response, plus the wing.st list.
     const subtitles = normalizeSubtitles(findValue(responses[0], ['subtitles', 'tracks']));
     try {
-      for (const row of await fetchWingSubtitles(type, input.tmdb_id, isTv ? input.season : undefined, isTv ? input.episode : undefined)) {
+      for (const row of await fetchWingSubtitles(type, input.tmdb_id, isSeries ? input.season : undefined, isSeries ? input.episode : undefined)) {
         if (!subtitles.some(sub => sub.url === row.url)) subtitles.push(row);
       }
     } catch { /* subtitles are optional */ }

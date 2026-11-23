@@ -1,21 +1,11 @@
 // All shared provider-backend types. These are internal and are never exposed directly.
 
-/** Provider manifest entry shape (from manifest.json) */
-export interface ManifestProviderEntry {
-  name: string;
-  module: string;
-  enabled: boolean;
-  type?: unknown;
-  capabilities?: unknown;
-  supportedIds?: unknown;
-  priority_stream?: unknown;
-  priority_download?: unknown;
-  priority_subtitles?: unknown;
-}
+// ProviderId is auto-generated from manifest.json (see internal/get_providerIds.mjs).
+// Imported for local use and re-exported so existing imports from './types.js' keep working.
+import type { ProviderId } from './providerIds.js';
+export type { ProviderId } from './providerIds.js';
 
-export type ProviderId = 'daratech' | 'castle' | 'kaa' | 'animegg' | 'anikoto' | 'mkissa' | 'animeonsen' | 'moviesdrive' | 'reanime' | 'anizone' | 'anikage' | 'anv' | 'framextv' | 'vidnest' | 'cinejoy' | 'cinesrc' | 'moviespro';
-
-export type ProviderCategory = 'movie' | 'tv' | 'anime';
+export type ProviderCategory = 'movies' | 'series' | 'anime';
 export type StreamFormat = 'mp4' | 'hls' | 'dash' | 'mkv' | 'embed';
 export type StreamQuality = '4k' | '1080p' | '720p' | '480p' | '360p' | 'auto';
 
@@ -63,7 +53,7 @@ export interface MovieProviderInput {
   year: number | null;
 }
 
-export interface TvProviderInput {
+export interface SeriesProviderInput {
   tmdb_id: number;
   imdb_id: string | null;
   moviebox_id?: string | null;
@@ -82,8 +72,8 @@ export interface AnimeProviderInput {
 }
 
 export type ProviderInput =
-  | ({ type: 'movie' } & MovieProviderInput)
-  | ({ type: 'tv' } & TvProviderInput)
+  | ({ type: 'movies' } & MovieProviderInput)
+  | ({ type: 'series' } & SeriesProviderInput)
   | ({ type: 'anime' } & AnimeProviderInput);
 
 export type HealthStatus = 'healthy' | 'degraded' | 'down';

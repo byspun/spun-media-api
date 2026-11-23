@@ -72,13 +72,13 @@ function formatName(value: string): string {
   if (type.includes('movie')) return 'movie';
   if (type.includes('ova')) return 'ova';
   if (type.includes('web') || type.includes('ona')) return 'ona';
-  if (type.includes('tv')) return 'tv';
+  if (type.includes('tv')) return 'series';
   return '';
 }
 
 function expectedFormat(value: string): string {
   const format = String(value || '').toUpperCase();
-  if (format === 'TV' || format === 'TV_SHORT') return 'tv';
+  if (format === 'TV' || format === 'TV_SHORT') return 'series';
   if (format === 'MOVIE') return 'movie';
   if (format === 'OVA') return 'ova';
   if (format === 'ONA') return 'ona';

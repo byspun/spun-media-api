@@ -1,7 +1,7 @@
 import { fetchJson, findBestMatch } from './internal/http.js';
 import { isSafeHttpUrl, normalizeQuality } from './internal/utils.js';
 import { attachSubtitles } from './internal/normalizer.js';
-import type { RawStream, RawSubtitle, RawDownload, MovieProviderInput, TvProviderInput } from './internal/types.js';
+import type { RawStream, RawSubtitle, RawDownload, MovieProviderInput, SeriesProviderInput } from './internal/types.js';
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const HEADERS = { 'User-Agent': UA, 'Accept': 'application/json' };
@@ -24,7 +24,7 @@ async function searchDaratech(base: string, config: DaratechConfig, query: strin
   return Array.isArray(res?.items) ? res.items : Array.isArray(res?.results) ? res.results : [];
 }
 
-async function getDaratechStreams(input: MovieProviderInput | TvProviderInput, config: DaratechConfig): Promise<RawStream[]> {
+async function getDaratechStreams(input: MovieProviderInput | SeriesProviderInput, config: DaratechConfig): Promise<RawStream[]> {
   const isMovie = !('season' in input);
   const type = isMovie ? 'movies' : 'tvshows';
   const base = config.baseUrl.replace(/\/$/, '');
@@ -60,7 +60,7 @@ async function getDaratechStreams(input: MovieProviderInput | TvProviderInput, c
   return attachSubtitles(streams, subtitles);
 }
 
-async function getDaratechDownloads(input: MovieProviderInput | TvProviderInput, config: DaratechConfig): Promise<RawDownload[]> {
+async function getDaratechDownloads(input: MovieProviderInput | SeriesProviderInput, config: DaratechConfig): Promise<RawDownload[]> {
   const isMovie = !('season' in input);
   const type = isMovie ? 'movies' : 'tvshows';
   const base = config.baseUrl.replace(/\/$/, '');

@@ -7,16 +7,16 @@
 
 import { attachSubtitles } from './internal/normalizer.js';
 import { extractFlikhub, flikhubToRawStreams, flikhubToRawSubtitles } from './internal/extractors/flikhub.js';
-import type { MovieProviderInput, TvProviderInput, RawStream } from './internal/types.js';
+import type { MovieProviderInput, SeriesProviderInput, RawStream } from './internal/types.js';
 
-function isTvInput(input: MovieProviderInput | TvProviderInput): input is TvProviderInput {
+function isSeriesInput(input: MovieProviderInput | SeriesProviderInput): input is SeriesProviderInput {
   return 'season' in input && 'episode' in input;
 }
 
-export async function getMoviesproStreams(input: MovieProviderInput | TvProviderInput): Promise<RawStream[]> {
+export async function getMoviesproStreams(input: MovieProviderInput | SeriesProviderInput): Promise<RawStream[]> {
   try {
     if (!input.tmdb_id) return [];
-    const isTv = isTvInput(input);
+    const isTv = isSeriesInput(input);
     const result = await extractFlikhub(
       String(input.tmdb_id),
       isTv,

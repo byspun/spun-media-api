@@ -1,6 +1,6 @@
 import { fetchJson, fetchWithTimeout } from './internal/http.js';
 import { isSafeHttpUrl, detectFormat, normalizeQuality } from './internal/utils.js';
-import type { MovieProviderInput, TvProviderInput, RawDownload } from './internal/types.js';
+import type { MovieProviderInput, SeriesProviderInput, RawDownload } from './internal/types.js';
 
 const MAIN_URL = 'https://new4.moviesdrive.christmas';
 const DOMAINS_URL = 'https://raw.githubusercontent.com/phisher98/TVVVV/refs/heads/main/domains.json';
@@ -189,18 +189,18 @@ async function loadExtractor(url: string, referer: string): Promise<Array<{ name
   }
 }
 
-function getTmdbMetadata(tmdbId: number, mediaType: 'movie' | 'tv', tmdbApiKey: string, season?: number, episode?: number): Promise<{ name: string; year: string; duration: string }> {
+function getTmdbMetadata(tmdbId: number, mediaType: 'movie' | 'series', tmdbApiKey: string, season?: number, episode?: number): Promise<{ name: string; year: string; duration: string }> {
   return (async () => {
     if (!tmdbApiKey) return { name: 'Unknown Title', year: 'N/A', duration: mediaType === 'movie' ? 'N/A' : '45 min' };
     try {
-      const type = mediaType === 'movie' ? 'movie' : 'tv';
+      const type = mediaType === 'movie' ? 'movie' : 'series';
       const url = `https://api.themoviedb.org/3/${type}/${tmdbId}?api_key=${encodeURIComponent(tmdbApiKey)}`;
       const res = await fetchWithTimeout(url, { headers: { 'User-Agent': HEADERS['User-Agent'], 'Accept': 'application/json' }, timeout: 10_000 });
       if (!res.ok) return { name: 'Unknown Title', year: 'N/A', duration: mediaType === 'movie' ? 'N/A' : '45 min' };
       const data = await res.json() as { title?: string; name?: string; runtime?: number; release_date?: string; first_air_date?: string; episode_run_time?: number[] };
       let duration = mediaType === 'movie' ? 'N/A' : '45 min';
       if (mediaType === 'movie' && data.runtime) duration = `${data.runtime} min`;
-      else if (mediaType === 'tv' && season && episode) {
+      else if (mediaType === 'series' && season && episode) {
         const epUrl = `https://api.themoviedb.org/3/tv/${tmdbId}/season/${season}/episode/${episode}?api_key=${encodeURIComponent(tmdbApiKey)}`;
         const epRes = await fetchWithTimeout(epUrl, { headers: { 'User-Agent': HEADERS['User-Agent'], 'Accept': 'application/json' }, timeout: 10_000 });
         if (epRes.ok) {
@@ -220,10 +220,10 @@ function getTmdbMetadata(tmdbId: number, mediaType: 'movie' | 'tv', tmdbApiKey: 
   })();
 }
 
-async function findMatch(hits: any[], mediaType: 'movie' | 'tv', cleanTitle: string, imdbId: string | undefined, seasonNum?: number): Promise<any | null> {
+async function findMatch(hits: any[], mediaType: 'movie' | 'series', cleanTitle: string, imdbId: string | undefined, seasonNum?: number): Promise<any | null> {
   if (!hits?.length) return null;
 
-  if (mediaType === 'tv') {
+  if (mediaType === 'series') {
     const sSlug = String(seasonNum).padStart(2, '0');
     const seasonPatterns = [
       new RegExp(`\\bseason\\s*0?${seasonNum}\\b`, 'i'),
@@ -250,14 +250,15 @@ async function findMatch(hits: any[], mediaType: 'movie' | 'tv', cleanTitle: str
   }
 }
 
-export async function getMoviesdriveDownloads(input: MovieProviderInput | TvProviderInput, tmdbApiKey: string): Promise<RawDownload[]> {
+export async function getMoviesdriveDownloads(input: MovieProviderInput | SeriesProviderInput, tmdbApiKey: string): Promise<RawDownload[]> {
   const downloads: RawDownload[] = [];
 
   try {
-    console.log(`[MoviesDrive] Querying for TMDB: ${input.tmdb_id}, Type: ${'season' in input ? 'tv' : 'movie'}`);
-    const isTv = 'season' in input;
-    const mediaType = isTv ? 'tv' : 'movie';
-    const tmdbMeta = await getTmdbMetadata(input.tmdb_id, mediaType, tmdbApiKey, isTv ? input.season : undefined, isTv ? input.episode : undefined);
+    console.log(`[MoviesDrive] Querying for TMDB: ${input.tmdb_id}, Type: ${'season' in input ? 'series' : 'movie'}`);
+    const seriesInput = 'season' in input ? input : null;
+    const isSeries = seriesInput !== null;
+    const mediaType = isSeries ? 'series' : 'movie';
+    const tmdbMeta = await getTmdbMetadata(input.tmdb_id, mediaType, tmdbApiKey, seriesInput?.season, seriesInput?.episode);
     const cleanTitle = tmdbMeta.name;
     const imdbId = (input as any).imdb_id || undefined;
 
@@ -271,7 +272,7 @@ export async function getMoviesdriveDownloads(input: MovieProviderInput | TvProv
         const searchRes = await fetchWithTimeout(searchUrl, { headers: HEADERS, timeout: 15_000 });
         if (searchRes.ok) {
           const searchData = await searchRes.json() as { hits?: Array<{ document: any }> };
-          match = await findMatch((searchData.hits || []).map((h) => h.document), mediaType, cleanTitle, imdbId, isTv ? input.season : undefined);
+          match = await findMatch((searchData.hits || []).map((h) => h.document), mediaType, cleanTitle, imdbId, isSeries ? seriesInput!.season : undefined);
         }
       } catch {}
     }
@@ -282,7 +283,7 @@ export async function getMoviesdriveDownloads(input: MovieProviderInput | TvProv
         const searchRes = await fetchWithTimeout(searchUrl, { headers: HEADERS, timeout: 15_000 });
         if (searchRes.ok) {
           const searchData = await searchRes.json() as { hits?: Array<{ document: any }> };
-          match = await findMatch((searchData.hits || []).map((h) => h.document), mediaType, cleanTitle, imdbId, isTv ? input.season : undefined);
+          match = await findMatch((searchData.hits || []).map((h) => h.document), mediaType, cleanTitle, imdbId, isSeries ? seriesInput!.season : undefined);
         }
       } catch {}
     }
@@ -324,18 +325,18 @@ export async function getMoviesdriveDownloads(input: MovieProviderInput | TvProv
             size: stream.size || null,
             filename: `${cleanTitle} - ${stream.name} [${qualityLabel}].mkv`,
             provider: 'moviesdrive',
-            season: isTv ? input.season : undefined,
-            episode: isTv ? input.episode : undefined,
+            season: seriesInput?.season,
+            episode: seriesInput?.episode,
           });
         }
       }
     }
 
     // Also handle TV episodes specifically
-    if (isTv) {
-      const sSlug = String(input.season).padStart(2, '0');
-      const stag = `Season ${input.season}|S${sSlug}`;
-      const sepRegex = new RegExp(`\\b(?:ep|episode|e)\\s*0?${input.episode}\\b|s0?${input.season}\\s*e0?${input.episode}\\b`, 'i');
+    if (isSeries) {
+      const sSlug = String(seriesInput!.season).padStart(2, '0');
+      const stag = `Season ${seriesInput!.season}|S${sSlug}`;
+      const sepRegex = new RegExp(`\\b(?:ep|episode|e)\\s*0?${seriesInput!.episode}\\b|s0?${seriesInput!.season}\\s*e0?${seriesInput!.episode}\\b`, 'i');
 
       const h5Regex = /<h5[^>]*>([^<]*)<\/h5>/gi;
       const entries: { text: string; index: number }[] = [];
@@ -387,10 +388,10 @@ export async function getMoviesdriveDownloads(input: MovieProviderInput | TvProv
                 format: detectFormat(stream.url, stream.url.includes('.m3u8') ? 'hls' : 'mp4') as 'mp4' | 'mkv' | 'dash',
                 quality: normalizeQuality(qualityLabel),
                 size: stream.size || null,
-                filename: `${cleanTitle} S${input.season}E${input.episode} - ${stream.name} [${qualityLabel}].mkv`,
+                filename: `${cleanTitle} S${seriesInput!.season}E${seriesInput!.episode} - ${stream.name} [${qualityLabel}].mkv`,
                 provider: 'moviesdrive',
-                season: input.season,
-                episode: input.episode,
+                season: seriesInput!.season,
+                episode: seriesInput!.episode,
               });
             }
           }

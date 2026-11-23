@@ -1,7 +1,7 @@
 import CryptoJS from 'crypto-js';
 import { detectFormat, isSafeHttpUrl, normalizeQuality, uniqueBy } from './internal/utils.js';
 import { attachSubtitles } from './internal/normalizer.js';
-import type { RawStream, RawSubtitle, TvProviderInput } from './internal/types.js';
+import type { RawStream, RawSubtitle, SeriesProviderInput } from './internal/types.js';
 
 const BASE = 'https://api.hlowb.com';
 const PKG = 'com.external.castle';
@@ -16,7 +16,7 @@ function decrypt(value: string, secret: string): any { const material = CryptoJS
 function block(value: any): any { return value?.data && typeof value.data === 'object' ? value.data : value ?? {}; }
 function subtitle(value: any): RawSubtitle | null { if (!isSafeHttpUrl(value?.url)) return null; return { url: value.url, language: String(value.abbreviate ?? value.title ?? 'Unknown'), language_code: String(value.abbreviate ?? 'und').toLowerCase(), format: 'vtt', provider: 'castle' }; }
 
-export async function getCastleStreams(input: TvProviderInput, tmdbApiKey: string): Promise<RawStream[]> {
+export async function getCastleStreams(input: SeriesProviderInput, tmdbApiKey: string): Promise<RawStream[]> {
   try {
     const tmdb: any = await fetch(`https://api.themoviedb.org/3/tv/${input.tmdb_id}?api_key=${encodeURIComponent(tmdbApiKey)}&append_to_response=external_ids`, { signal: AbortSignal.timeout(15_000) }).then((r) => r.json());
     const title = String(tmdb.name ?? input.title); const year = String(tmdb.first_air_date ?? input.year ?? '').slice(0, 4); const keyPayload: any = await (await req(`${BASE}/v0.1/system/getSecurityKey/1?channel=${CHANNEL}&clientType=${CLIENT}&lang=${LANG}`)).json(); const key = String(keyPayload.data);

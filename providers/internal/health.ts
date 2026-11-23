@@ -9,10 +9,9 @@
 //     per-provider health endpoint response.
 // ─────────────────────────────────────────────────────────────────────────────
 
-import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { providerLogger } from './logging.js';
-import type { ManifestProviderEntry, ProviderCategory, ProviderHealthRecord, ProviderId } from './types.js';
+import { readManifestEntries, type ManifestProviderEntry } from './manifest.js';
+import type { ProviderCategory, ProviderHealthRecord, ProviderId } from './types.js';
 
 // ─── Request-time health tracking ──────────────────────────────────────────────
 
@@ -95,7 +94,7 @@ interface HealthCheckJob {
 // (encrypted APIs, cookie sessions, etc.) are handled by the provider
 // implementation itself, not by the health check.
 const MOVIE_FIXTURE = {
-  type: 'movie' as const,
+  type: 'movies' as const,
   title: 'Inception',
   year: 2010,
   tmdb_id: 27205,
@@ -103,7 +102,7 @@ const MOVIE_FIXTURE = {
 };
 
 const SERIES_FIXTURE = {
-  type: 'tv' as const,
+  type: 'series' as const,
   title: 'Breaking Bad',
   year: 2008,
   tmdb_id: 1396,
@@ -170,12 +169,12 @@ function isValidFixtureForProvider(fixture: TestFixture, entry: ManifestProvider
 
   // Check if the fixture's media type is supported
   const fixtureType = fixture.type;
-  const manifestType = fixtureType === 'movie' ? 'movies' : fixtureType === 'tv' ? 'series' : 'anime';
+  const manifestType = fixtureType === 'movies' ? 'movies' : fixtureType === 'series' ? 'series' : 'anime';
   if (!types.includes(manifestType)) return false;
 
   // If provider has specific ID requirements, check if fixture provides them
   if (supportedIds.size > 0) {
-    if (fixtureType === 'movie' || fixtureType === 'tv') {
+    if (fixtureType === 'movies' || fixtureType === 'series') {
       if (!supportedIds.has('tmdb') && !supportedIds.has('imdb') && !supportedIds.has('moviebox')) {
         return false;
       }
@@ -217,15 +216,7 @@ export class HealthMonitor {
 
   private loadManifest(): void {
     try {
-      // Resolve manifest relative to the providers root directory
-      // In dev: providers/internal/health.ts -> ../manifest.json
-      // In dist: dist/providers/internal/health.js -> ../manifest.json
-      const manifestPath = fileURLToPath(new URL('../manifest.json', import.meta.url));
-      const raw = fs.readFileSync(manifestPath, 'utf8');
-      // Strip JSONC comments
-      const stripped = raw.replace(/\/\/.*$/gm, '');
-      const parsed = JSON.parse(stripped) as { providers?: ManifestProviderEntry[] };
-      this.manifestEntries = Array.isArray(parsed.providers) ? parsed.providers : [];
+      this.manifestEntries = readManifestEntries();
     } catch (error) {
       providerLogger.error('health', `Failed to load manifest: ${String(error)}`);
       this.manifestEntries = [];
