@@ -3,6 +3,7 @@
 // ProviderId is auto-generated from manifest.json (see internal/get_providerIds.mjs).
 // Imported for local use and re-exported so existing imports from './types.js' keep working.
 import type { ProviderId } from './providerIds.js';
+import type { IdSystem } from './resolver.js';
 export type { ProviderId } from './providerIds.js';
 
 export type ProviderCategory = 'movies' | 'series' | 'anime';
@@ -69,6 +70,8 @@ export interface AnimeProviderInput {
   title: string;
   episode: number;
   dub: boolean;
+  /** Requested audio language (sub|dub) when specified; undefined means "both". */
+  language?: 'sub' | 'dub';
 }
 
 export type ProviderInput =
@@ -89,47 +92,46 @@ export interface ProviderHealthRecord {
   checked_at: string;
 }
 
-export interface PublicStreamItem {
-  quality: StreamQuality;
-  format: StreamFormat;
-  audio: string;
-  url: string;
-}
+export type MediaKind = 'streams' | 'downloads' | 'subtitles';
 
-export interface PublicDownloadItem {
-  quality: StreamQuality;
-  format: 'mp4' | 'mkv' | 'dash';
-  audio: string;
-  url: string;
-  filename: string | null;
-  size: string | null;
-}
-
-export interface PublicDownloadGroup {
-  season: number;
-  episode: number;
-  options: PublicDownloadItem[];
-}
-
-export interface PublicSubtitle {
+export interface SubtitleResult {
   url: string;
   language: string;
   language_code: string;
   format: 'vtt' | 'srt';
+  headers: Record<string, string>;
 }
 
-export interface PublicStreamResponse {
-  spun_id: string;
-  title: string;
-  type: ProviderCategory;
-  streams: PublicStreamItem[];
-  subtitles: PublicSubtitle[];
+export interface StreamResult {
+  url: string;
+  audio: string;
+  format: StreamFormat;
+  quality: StreamQuality;
+  headers: Record<string, string>;
+  subtitles: SubtitleResult[];
 }
 
-export interface PublicDownloadResponse {
-  spun_id: string;
+export interface DownloadResult {
+  url: string;
+  audio: string;
+  format: 'mp4' | 'mkv' | 'dash';
+  quality: StreamQuality;
+  filename: string | null;
+  size: string | null;
+  season?: number;
+  episode?: number;
+  headers: Record<string, string>;
+  subtitles: SubtitleResult[];
+}
+
+// One universal response envelope for every provider route. `media` selects
+// which result shape `results` holds. `id`/`idSystem` echo the request (search
+// routes echo the resolved id the layer landed on).
+export interface UniversalResponse {
   title: string;
   type: ProviderCategory;
-  downloads: PublicDownloadItem[] | PublicDownloadGroup[];
-  subtitles: PublicSubtitle[];
+  id: number | string;
+  idSystem: IdSystem;
+  media: MediaKind;
+  results: StreamResult[] | DownloadResult[] | SubtitleResult[];
 }

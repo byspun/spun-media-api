@@ -1,9 +1,9 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import 'dotenv/config';
-import { buildDownloadResponse, buildStreamResponse, attachedSubtitles } from './internal/normalizer.js';
+import { normalizeDownloads, normalizeStreams, attachedSubtitles } from './internal/normalizer.js';
 import { recordFailure, recordSuccess, isHealthy, getHealthRecords, healthMonitor } from './internal/health.js';
-import type { ProviderCategory, ProviderHealthRecord, ProviderId, ProviderInput, RawDownload, RawStream, RawSubtitle } from './internal/types.js';
+import type { MediaKind, ProviderCategory, ProviderHealthRecord, ProviderId, ProviderInput, RawDownload, RawStream, RawSubtitle, UniversalResponse } from './internal/types.js';
 import { resolveTitle, type ResolvedTitle, type IdSystem } from './internal/resolver.js';
 import { readManifestEntries, checkProviderIdsFreshness, type ManifestProviderEntry } from './internal/manifest.js';
 import { providerLogger, startProviderLogArchiver, flushProviderLogs } from './internal/logging.js';
@@ -414,7 +414,7 @@ function eligibleForStream(provider: ScheduledProvider, value: any): boolean {
   return hasTmdb;
 }
 
-async function streamFor(value: any): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
+async function streamPass(value: any): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
   const streams: RawStream[] = [];
   let subtitles: RawSubtitle[] = [];
   const category = value.type as MediaType;
@@ -456,7 +456,35 @@ async function streamFor(value: any): Promise<{ streams: RawStream[]; subtitles:
   return { streams, subtitles };
 }
 
-async function downloadsFor(value: any): Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }> {
+// Anime language filter: a request may ask for sub only, dub only, or (absent)
+// both. "Both" runs the chain once per audio and merges; the per-result `audio`
+// field keeps them distinguishable.
+type AudioFilter = 'sub' | 'dub' | 'both';
+
+function audioFilter(language: string | undefined): AudioFilter {
+  const lang = String(language ?? '').toLowerCase();
+  if (lang === 'sub') return 'sub';
+  if (lang === 'dub') return 'dub';
+  return 'both';
+}
+
+async function streamFor(value: any): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
+  if (value.type !== 'anime') return streamPass(value);
+
+  const filter = audioFilter(value.language);
+  if (filter !== 'both') {
+    return streamPass({ ...value, dub: filter === 'dub' });
+  }
+
+  // Both: one pass per audio, merged. Sub first so it leads the results list.
+  const [sub, dub] = await Promise.all([
+    streamPass({ ...value, dub: false }),
+    streamPass({ ...value, dub: true }),
+  ]);
+  return { streams: [...sub.streams, ...dub.streams], subtitles: [...sub.subtitles, ...dub.subtitles] };
+}
+
+async function downloadPass(value: any): Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }> {
   const category = value.type as MediaType;
   const ordered = registry.getOrdered(category, 'downloading');
   const attempted: string[] = [];
@@ -479,6 +507,53 @@ async function downloadsFor(value: any): Promise<{ downloads: RawDownload[]; sub
   }
   providerLogger.error('fallback', `All download providers exhausted category=${value.type} attempted=${attempted.join(',') || '(none)'}`);
   return { downloads: [], subtitles: [] };
+}
+
+// Hard ceiling on episodes fetched in one bulk request, so a bad id or a huge
+// season can't hammer the provider chain with hundreds of passes.
+const BULK_EPISODE_CAP = 60;
+
+// Bulk series download: no season/episode means "all episodes of one season"
+// (season 1 by default, or ?season=N). Providers fetch one episode per call, so
+// the layer enumerates episodes (count from TMDB) and merges the passes.
+async function downloadsFor(value: any, query: Record<string, string | undefined> = {}): Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }> {
+  // Anime: honor the language filter (sub | dub | both), same as streams.
+  if (value.type === 'anime') {
+    const filter = audioFilter(value.language);
+    if (filter !== 'both') {
+      return downloadPass({ ...value, dub: filter === 'dub' });
+    }
+    const [sub, dub] = await Promise.all([
+      downloadPass({ ...value, dub: false }),
+      downloadPass({ ...value, dub: true }),
+    ]);
+    return { downloads: [...sub.downloads, ...dub.downloads], subtitles: [] };
+  }
+
+  // Bulk series download: no season/episode means "all episodes of one season"
+  // (season 1 by default, or ?season=N). Providers fetch one episode per call, so
+  // the layer enumerates episodes (count from TMDB) and merges the passes.
+  if (value.type !== 'series' || query.season || query.episode) {
+    return downloadPass(value);
+  }
+
+  const season = Number(query.season ?? 1) || 1;
+  const count = await seasonEpisodeCount(value.tmdb_id, season);
+  if (count <= 0) {
+    providerLogger.warn('bulk', `Could not determine episode count for tmdb=${value.tmdb_id} season=${season}; falling back to single pass`);
+    return downloadPass({ ...value, season, episode: 1 });
+  }
+
+  const episodes = Math.min(count, BULK_EPISODE_CAP);
+  providerLogger.info('bulk', `Bulk download tmdb=${value.tmdb_id} season=${season} episodes=1..${episodes} (cap=${BULK_EPISODE_CAP})`);
+
+  const collected: RawDownload[] = [];
+  // Sequential to stay gentle on providers; each pass is its own fallback chain.
+  for (let episode = 1; episode <= episodes; episode++) {
+    const pass = await downloadPass({ ...value, season, episode });
+    collected.push(...pass.downloads);
+  }
+  return { downloads: collected, subtitles: [] };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -587,6 +662,7 @@ function buildInput(ctx: RouteContext, resolved: ResolvedTitle): ProviderInput |
     // Search routes may supply only a title with no AniList/MAL id yet; use 0 as
     // a "match by title" sentinel so title-only anime providers still run.
     const anilistId = resolved.anilist_id ?? 0;
+    const language = String(ctx.query.language ?? '').toLowerCase();
     return {
       type: 'anime',
       anilist_id: anilistId,
@@ -594,6 +670,7 @@ function buildInput(ctx: RouteContext, resolved: ResolvedTitle): ProviderInput |
       title: resolved.title,
       episode: parseEpisode(ctx.query.episode),
       dub: languageToDub(ctx.query.language),
+      language: language === 'sub' || language === 'dub' ? language : undefined,
     };
   }
 
@@ -629,7 +706,17 @@ function parseSeasonEpisode(query: Record<string, string | undefined>): { season
 
 // ── Shared dispatchers: take a provider input, run the existing fallback chain. ──
 
-async function dispatchStream(value: ProviderInput, reply: any): Promise<Response> {
+/** Echoed request identity for the response envelope (search routes pass the resolved id). */
+interface ResponseMeta {
+  id: number | string;
+  idSystem: IdSystem;
+}
+
+function envelope(title: string, type: ProviderCategory, meta: ResponseMeta, media: MediaKind, results: UniversalResponse['results']): UniversalResponse {
+  return { title, type, id: meta.id, idSystem: meta.idSystem, media, results };
+}
+
+async function dispatchStream(value: ProviderInput, meta: ResponseMeta, reply: any): Promise<Response> {
   const result = await streamFor(value);
   if (!result.streams.length) {
     return reply.code(503).send({
@@ -639,11 +726,13 @@ async function dispatchStream(value: ProviderInput, reply: any): Promise<Respons
       action: 'Try again later or select another title.',
     });
   }
-  return reply.send(buildStreamResponse('', value.title, value.type as ProviderCategory, result.streams, result.subtitles));
+  const results = normalizeStreams(result.streams, result.subtitles);
+  return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'streams', results));
 }
 
-async function dispatchDownload(value: ProviderInput, reply: any, query: Record<string, string | undefined>): Promise<Response> {
-  const result = await downloadsFor(value);
+async function dispatchDownload(value: ProviderInput, meta: ResponseMeta, reply: any, query: Record<string, string | undefined>): Promise<Response> {
+  // Bulk (no season/episode on a series) is enumerated inside downloadsFor.
+  const result = await downloadsFor(value, query);
   if (!result.downloads.length) {
     return reply.code(503).send({
       code: 'DOWNLOADS_UNAVAILABLE',
@@ -652,22 +741,31 @@ async function dispatchDownload(value: ProviderInput, reply: any, query: Record<
       action: 'Try again later or choose another quality.',
     });
   }
-  // Group series downloads only when neither season nor episode was specified.
-  const batch = value.type === 'series' && !query.season && !query.episode;
-  return reply.send(buildDownloadResponse('', value.title, value.type as ProviderCategory, result.downloads, result.subtitles, batch));
+  // Drop the 0:0 "ungrouped" sentinel; real episodes carry season/episode.
+  const results = normalizeDownloads(groupDownloads(result.downloads));
+  return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'downloads', results));
+}
+
+/**
+ * Batch downloads arrive as a flat list spanning many episodes. Expand them into
+ * one DownloadResult per file, tagging each with its season/episode so the flat
+ * results[] stays self-describing (replaces the old grouped sub-objects).
+ */
+function groupDownloads(values: RawDownload[]): RawDownload[] {
+  return values.filter((item) => (item.season ?? 0) !== 0 || (item.episode ?? 0) !== 0);
 }
 
 // ── Capability registrars. Each wires the ID route + the search route. ──
 
 function registerCapability(
   capability: 'stream' | 'download' | 'subtitles',
-  dispatch: (value: ProviderInput, reply: any, query: Record<string, string | undefined>) => Promise<Response>,
+  dispatch: (value: ProviderInput, meta: ResponseMeta, reply: any, query: Record<string, string | undefined>) => Promise<Response>,
 ): void {
   const path = capability === 'subtitles' ? '/subtitles' : `/${capability}`;
 
   // ID-based: /<cap>/:type/:idSystem/:id
   app.get(`${path}/:type/:idSystem/:id`, async (request, reply) => {
-    if (capability === 'subtitles') return reply.send(buildStreamResponse('', '', 'movies', [], [])); // subtitles wired in a later session
+    if (capability === 'subtitles') return reply.send(envelope('', 'movies', { id: '', idSystem: 'tmdb' }, 'subtitles', [])); // subtitles wired in a later session
     const parsed = parseRoute(request);
     if (typeof parsed === 'string') return reply.code(400).send(badRequest(parsed));
     const params = request.params as Record<string, string>;
@@ -688,12 +786,14 @@ function registerCapability(
     }
     const built = buildInput(parsed, resolved);
     if (typeof built === 'string') return reply.code(400).send(badRequest(built));
-    return dispatch(built, reply, parsed.query);
+    // Echo the requested id/idSystem verbatim — never the translated value.
+    const meta: ResponseMeta = { id: String(params.id), idSystem: idSystem as IdSystem };
+    return dispatch(built, meta, reply, parsed.query);
   });
 
   // Search-based: /<cap>/:type/search?title=&year=
   app.get(`${path}/:type/search`, async (request, reply) => {
-    if (capability === 'subtitles') return reply.send(buildStreamResponse('', '', 'movies', [], [])); // subtitles wired in a later session
+    if (capability === 'subtitles') return reply.send(envelope('', 'movies', { id: '', idSystem: 'tmdb' }, 'subtitles', [])); // subtitles wired in a later session
     const parsed = parseRoute(request);
     if (typeof parsed === 'string') return reply.code(400).send(badRequest(parsed));
     const title = String(parsed.query.title ?? '').trim();
@@ -723,8 +823,22 @@ function registerCapability(
 
     const built = buildInput(parsed, resolved);
     if (typeof built === 'string') return reply.code(400).send(badRequest(built));
-    return dispatch(built, reply, parsed.query);
+    // Search has no caller-supplied id: echo the resolved canonical id (lean a).
+    const meta: ResponseMeta = searchMeta(parsed.category, resolved);
+    return dispatch(built, meta, reply, parsed.query);
   });
+}
+
+/** Picks the resolved canonical id + its system to echo for search responses. */
+function searchMeta(category: MediaType, resolved: ResolvedTitle): ResponseMeta {
+  if (category === 'anime') {
+    if (resolved.anilist_id != null) return { id: resolved.anilist_id, idSystem: 'anilist' };
+    if (resolved.mal_id != null) return { id: resolved.mal_id, idSystem: 'mal' };
+    return { id: '', idSystem: 'anilist' };
+  }
+  if (resolved.tmdb_id != null) return { id: resolved.tmdb_id, idSystem: 'tmdb' };
+  if (resolved.imdb_id) return { id: resolved.imdb_id, idSystem: 'imdb' };
+  return { id: '', idSystem: 'tmdb' };
 }
 
 function badRequest(description: string) {
@@ -757,6 +871,28 @@ async function resolveTmdbIdByTitle(title: string, year: number | null, category
   }
 }
 
+// Best-effort episode count for a season (bulk download enumeration).
+// Returns 0 when TMDB is unreachable or the season is unknown.
+async function seasonEpisodeCount(tmdbId: number, season: number): Promise<number> {
+  if (!env.tmdbKey || !tmdbId) return 0;
+  try {
+    const res = await fetch(`https://api.themoviedb.org/3/tv/${tmdbId}/season/${season}?api_key=${encodeURIComponent(env.tmdbKey)}`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return 0;
+    const data = await res.json() as any;
+    // The season endpoint reports episodes as an array; episode_count isn't always
+    // present, so prefer the array length and fall back to the field.
+    const fromArray = Array.isArray(data?.episodes) ? data.episodes.length : 0;
+    const fromField = Number(data?.episode_count);
+    const count = fromArray || (Number.isFinite(fromField) && fromField > 0 ? Math.trunc(fromField) : 0);
+    return count > 0 ? count : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // Best-effort AniList id lookup by title for the anime search route.
 async function resolveAnimeIdByTitle(title: string): Promise<number | null> {
   try {
@@ -779,7 +915,7 @@ async function resolveAnimeIdByTitle(title: string): Promise<number | null> {
 
 registerCapability('stream', dispatchStream);
 registerCapability('download', dispatchDownload);
-registerCapability('subtitles', async (value, reply) => reply.send(buildStreamResponse('', value.title, value.type as ProviderCategory, [], [])));
+registerCapability('subtitles', async (value, _meta, reply) => reply.send(envelope(value.title, value.type as ProviderCategory, { id: '', idSystem: 'tmdb' }, 'subtitles', [])));
 
 app.post('/admin/logs/flush', async (_request, reply) => {
   const result = await flushProviderLogs();

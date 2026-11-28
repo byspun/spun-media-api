@@ -1,5 +1,5 @@
-import { uniqueBy, isSafeHttpUrl, normalizeQuality, universalSlugify } from './utils.js';
-import type { ProviderCategory, PublicDownloadGroup, PublicDownloadItem, PublicDownloadResponse, PublicStreamItem, PublicStreamResponse, PublicSubtitle, RawDownload, RawStream, RawSubtitle } from './types.js';
+import { uniqueBy, isSafeHttpUrl, normalizeQuality } from './utils.js';
+import type { DownloadResult, RawDownload, RawStream, RawSubtitle, StreamResult, SubtitleResult } from './types.js';
 
 const SUBTITLE_META = Symbol('provider-subtitles');
 type WithSubtitleMeta = { [SUBTITLE_META]?: RawSubtitle[] };
@@ -13,7 +13,8 @@ export function attachedSubtitles(values: RawStream[] | RawDownload[]): RawSubti
   return ((values as (RawStream[] | RawDownload[]) & WithSubtitleMeta)[SUBTITLE_META] ?? []);
 }
 
-export function mergeSubtitles(values: RawSubtitle[]): PublicSubtitle[] {
+/** Shape raw subtitles into the public SubtitleResult. Per-URL headers are preserved. */
+export function normalizeSubtitles(values: RawSubtitle[]): SubtitleResult[] {
   return uniqueBy(
     values.filter((item) => isSafeHttpUrl(item.url) && item.language_code),
     (item) => item.language_code.toLowerCase(),
@@ -22,73 +23,37 @@ export function mergeSubtitles(values: RawSubtitle[]): PublicSubtitle[] {
     language: item.language,
     language_code: item.language_code.toLowerCase(),
     format: item.format,
+    headers: item.headers ?? {},
   }));
 }
 
-export function normalizeStreams(values: RawStream[]): PublicStreamItem[] {
+/** Shape raw streams into public StreamResults, nesting any subtitles carried by the provider. */
+export function normalizeStreams(values: RawStream[], subtitles: RawSubtitle[]): StreamResult[] {
+  const nested = normalizeSubtitles(subtitles);
   return uniqueBy(values.filter((item) => isSafeHttpUrl(item.url)), (item) => `${item.url}:${item.quality}:${item.audio}`)
     .map((item) => ({
-      quality: normalizeQuality(item.quality),
-      format: item.format,
-      audio: item.audio || 'Original',
       url: item.url,
+      audio: item.audio || 'Original',
+      format: item.format,
+      quality: normalizeQuality(item.quality),
+      headers: item.headers ?? {},
+      subtitles: nested,
     }));
 }
 
-export function normalizeDownloads(values: RawDownload[]): PublicDownloadItem[] {
+/** Shape raw downloads into public DownloadResults. Subtitles are always [] for downloads. */
+export function normalizeDownloads(values: RawDownload[]): DownloadResult[] {
   return uniqueBy(values.filter((item) => isSafeHttpUrl(item.url)), (item) => `${item.url}:${item.quality}:${item.filename ?? ''}`)
     .map((item) => ({
-      quality: normalizeQuality(item.quality),
-      format: item.format,
-      audio: 'Original',
       url: item.url,
+      audio: 'Original',
+      format: item.format,
+      quality: normalizeQuality(item.quality),
       filename: item.filename,
       size: item.size,
+      ...(item.season != null ? { season: item.season } : {}),
+      ...(item.episode != null ? { episode: item.episode } : {}),
+      headers: {},
+      subtitles: [],
     }));
-}
-
-export function buildStreamResponse(
-  spunId: string,
-  title: string,
-  type: ProviderCategory,
-  streams: RawStream[],
-  subtitles: RawSubtitle[],
-): PublicStreamResponse {
-  const finalId = spunId && spunId !== 'undefined' ? spunId : universalSlugify(title);
-  return { spun_id: finalId, title, type, streams: normalizeStreams(streams), subtitles: mergeSubtitles(subtitles) };
-}
-
-export function buildDownloadResponse(
-  spunId: string,
-  title: string,
-  type: ProviderCategory,
-  downloads: RawDownload[],
-  subtitles: RawSubtitle[],
-  batch: boolean,
-): PublicDownloadResponse {
-  const finalId = spunId && spunId !== 'undefined' ? spunId : universalSlugify(title);
-  const grouped = new Map<string, RawDownload[]>();
-  for (const item of downloads) {
-    const id = `${item.season ?? 0}:${item.episode ?? 0}`;
-    const list = grouped.get(id) ?? [];
-    list.push(item);
-    grouped.set(id, list);
-  }
-
-  const flat = normalizeDownloads(downloads);
-  const groupedOutput: PublicDownloadGroup[] = [...grouped.entries()]
-    .filter(([id]) => id !== '0:0')
-    .map(([id, items]) => {
-      const [season, episode] = id.split(':').map(Number);
-      return { season, episode, options: normalizeDownloads(items) };
-    })
-    .filter((group) => group.options.length);
-
-  return {
-    spun_id: finalId,
-    title,
-    type,
-    downloads: batch && type !== 'movies' && groupedOutput.length ? groupedOutput : flat,
-    subtitles: mergeSubtitles(subtitles),
-  };
 }
