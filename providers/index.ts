@@ -594,15 +594,13 @@ async function downloadsFor(value: any, query: Record<string, string | undefined
 
 // ── Subtitles: standalone provider chain ──
 //
-// Unlike streams/downloads, subtitles are not "first provider wins": a title may
-// have tracks from several providers (SubDL + OpenSubtitles for movies, SubDL +
-// Jimaku for anime), and the caller wants all of them. So this chain runs every
-// healthy provider in priority order and merges their RawSubtitles.
+// Same first-success fallback model as streams/downloads: providers are tried in
+// priority order and the first one returning at least one track wins; empty or
+// failing results fall through to the next provider.
 
 async function subtitlePass(value: ProviderInput): Promise<RawSubtitle[]> {
   const category = value.type as MediaType;
   const ordered = registry.getOrdered(category, 'subtitle');
-  const collected: RawSubtitle[] = [];
   const attempted: string[] = [];
 
   for (const provider of ordered) {
@@ -619,20 +617,18 @@ async function subtitlePass(value: ProviderInput): Promise<RawSubtitle[]> {
       if (Array.isArray(result) && result.length) {
         recordSuccess(provider.name, category as ProviderCategory);
         providerLogger.info(provider.name, `Subtitle provider returned tracks category=${category} count=${result.length}`);
-        collected.push(...result);
-      } else {
-        providerLogger.debug(provider.name, `Subtitle provider returned no tracks category=${category}`);
+        return result;
       }
+      recordFailure(provider.name, category as ProviderCategory, 'no usable result');
+      providerLogger.debug(provider.name, `Subtitle provider returned no tracks category=${category}`);
     } catch (error) {
       recordFailure(provider.name, category as ProviderCategory, error);
       providerLogger.error(provider.name, `Subtitle provider request failed category=${category}: ${safeProviderError(error)}`);
     }
   }
 
-  if (!collected.length) {
-    providerLogger.info('subtitles', `No subtitle tracks found category=${value.type} attempted=${attempted.join(',') || '(none)'}`);
-  }
-  return collected;
+  providerLogger.info('subtitles', `No subtitle tracks found category=${value.type} attempted=${attempted.join(',') || '(none)'}`);
+  return [];
 }
 
 /**
