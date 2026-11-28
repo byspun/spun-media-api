@@ -84,7 +84,7 @@ export interface ProviderHealthResult {
 
 interface HealthCheckJob {
   provider: string;
-  capability: 'streaming' | 'downloading';
+  capability: 'streaming' | 'downloading' | 'subtitle';
   fixture: TestFixture;
 }
 
@@ -156,11 +156,12 @@ function selectFixture(entry: ManifestProviderEntry): TestFixture | null {
   return null;
 }
 
-function selectCapability(entry: ManifestProviderEntry): 'streaming' | 'downloading' {
+function selectCapability(entry: ManifestProviderEntry): 'streaming' | 'downloading' | 'subtitle' {
   const capabilities = (entry.capabilities ?? []) as string[];
-  // Prefer streaming for health checks
+  // Prefer streaming for health checks, then downloading, then subtitle.
   if (capabilities.includes('streaming')) return 'streaming';
-  return 'downloading';
+  if (capabilities.includes('downloading')) return 'downloading';
+  return 'subtitle';
 }
 
 function isValidFixtureForProvider(fixture: TestFixture, entry: ManifestProviderEntry): boolean {
@@ -209,6 +210,13 @@ export class HealthMonitor {
   private downloadsForFn: ((value: any) => Promise<{ downloads: any[]; subtitles: any[] }>) | null = null;
   private testStreamFn: ((name: string, fixture: any) => Promise<{ streams: any[]; subtitles: any[] }>) | null = null;
   private testDownloadsFn: ((name: string, fixture: any) => Promise<{ downloads: any[]; subtitles: any[] }>) | null = null;
+  private testSubtitlesFn: ((name: string, fixture: any) => Promise<{ subtitles: any[] }>) | null = null;
+  /**
+   * Reports whether a provider has the credentials it needs to be tested. A
+   * provider whose key is missing is reported as "unknown" (not "down") — it
+   * wasn't tested, so a failure would be misleading.
+   */
+  private isProviderConfigured: (name: string) => boolean = () => true;
 
   constructor() {
     this.loadManifest();
@@ -227,14 +235,21 @@ export class HealthMonitor {
   setResolutionFunctions(
     streamFor: (value: any) => Promise<{ streams: any[]; subtitles: any[] }>,
     downloadsFor: (value: any) => Promise<{ downloads: any[]; subtitles: any[] }>,
-    tester?: { testStream: (name: string, fixture: any) => Promise<{ streams: any[]; subtitles: any[] }>; testDownload: (name: string, fixture: any) => Promise<{ downloads: any[]; subtitles: any[] }> }
+    tester?: {
+      testStream: (name: string, fixture: any) => Promise<{ streams: any[]; subtitles: any[] }>;
+      testDownload: (name: string, fixture: any) => Promise<{ downloads: any[]; subtitles: any[] }>;
+      testSubtitles: (name: string, fixture: any) => Promise<{ subtitles: any[] }>;
+    },
+    isProviderConfigured?: (name: string) => boolean,
   ): void {
     this.streamForFn = streamFor;
     this.downloadsForFn = downloadsFor;
     if (tester) {
       this.testStreamFn = tester.testStream;
       this.testDownloadsFn = tester.testDownload;
+      this.testSubtitlesFn = tester.testSubtitles;
     }
+    if (isProviderConfigured) this.isProviderConfigured = isProviderConfigured;
   }
 
   /** Get all enabled providers that should be health-checked */
@@ -273,6 +288,18 @@ export class HealthMonitor {
     const startTime = Date.now();
 
     try {
+      // A provider whose required credentials aren't configured wasn't tested —
+      // report "unknown", not "down", so the health endpoint doesn't cry wolf.
+      if (capability === 'subtitle' && !this.isProviderConfigured(provider)) {
+        return {
+          provider,
+          status: 'unknown',
+          responseTimeMs: null,
+          checkedAt: new Date().toISOString(),
+          error: 'Not configured (missing API key) — not tested',
+        };
+      }
+
       let result: { streams?: any[]; downloads?: any[]; subtitles?: any[] } = {};
 
       if (capability === 'streaming') {
@@ -315,7 +342,7 @@ export class HealthMonitor {
           checkedAt: new Date().toISOString(),
           error: 'No valid stream URL returned',
         };
-      } else {
+      } else if (capability === 'downloading') {
         if (!this.testDownloadsFn) throw new Error('Download test function not registered');
         result = await this.testDownloadsFn(provider, fixture);
         const downloads = result.downloads ?? [];
@@ -335,6 +362,45 @@ export class HealthMonitor {
           responseTimeMs: Date.now() - startTime,
           checkedAt: new Date().toISOString(),
           error: 'No valid download URL returned',
+        };
+      } else {
+        // subtitle
+        if (!this.testSubtitlesFn) throw new Error('Subtitle test function not registered');
+        result = await this.testSubtitlesFn(provider, fixture);
+        const subtitles = result.subtitles ?? [];
+        // A healthy subtitle result carries a playable url (the sealed /subtitles/p
+        // link for SubDL, or a direct file url for OpenSubtitles/Jimaku).
+        const validSubtitle = subtitles.find(s => s && typeof s.url === 'string' && (s.url.startsWith('http') || s.url.startsWith('data:')));
+
+        if (validSubtitle) {
+          return {
+            provider,
+            status: 'healthy',
+            responseTimeMs: Date.now() - startTime,
+            checkedAt: new Date().toISOString(),
+          };
+        }
+
+        // Anime subtitle providers (Jimaku) may need the fallback fixture.
+        if (fixture.type === 'anime') {
+          const fallbackResult = await this.testSubtitlesFn(provider, ANIME_FALLBACK_FIXTURE);
+          const fallbackValid = (fallbackResult.subtitles ?? []).find(s => s && typeof s.url === 'string' && (s.url.startsWith('http') || s.url.startsWith('data:')));
+          if (fallbackValid) {
+            return {
+              provider,
+              status: 'healthy',
+              responseTimeMs: Date.now() - startTime,
+              checkedAt: new Date().toISOString(),
+            };
+          }
+        }
+
+        return {
+          provider,
+          status: 'down',
+          responseTimeMs: Date.now() - startTime,
+          checkedAt: new Date().toISOString(),
+          error: 'No valid subtitle URL returned',
         };
       }
     } catch (error) {

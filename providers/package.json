@@ -16,7 +16,8 @@
     "@fastify/cors":    "^9.0.1",
     "postgres":         "^3.4.4",
     "dotenv":         "^16.4.5",
-    "crypto-js":      "^4.2.0"
+    "crypto-js":      "^4.2.0",
+    "fflate":         "^0.8.3"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",

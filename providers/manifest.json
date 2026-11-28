@@ -216,6 +216,33 @@
       "capabilities": ["downloading"],
       "supportedIds": ["tmdb"],
       "priority_download": 2
+    },
+    {
+      "name": "subdl",
+      "module": "./subdl.ts",
+      "enabled": true,
+      "type": ["movies", "series"],
+      "capabilities": ["subtitle"],
+      "supportedIds": ["tmdb", "imdb"],
+      "priority_subtitles": 1
+    },
+    {
+      "name": "opensubtitles",
+      "module": "./opensubtitles.ts",
+      "enabled": true,
+      "type": ["movies", "series"],
+      "capabilities": ["subtitle"],
+      "supportedIds": ["tmdb", "imdb"],
+      "priority_subtitles": 2
+    },
+    {
+      "name": "jimaku",
+      "module": "./jimaku.ts",
+      "enabled": true,
+      "type": ["anime"],
+      "capabilities": ["subtitle"],
+      "supportedIds": ["anilist"],
+      "priority_subtitles": 3
     }
   ]
 }

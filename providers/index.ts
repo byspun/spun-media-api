@@ -1,12 +1,13 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import 'dotenv/config';
-import { normalizeDownloads, normalizeStreams, attachedSubtitles } from './internal/normalizer.js';
+import { normalizeDownloads, normalizeStreams, normalizeSubtitles, attachedSubtitles } from './internal/normalizer.js';
 import { recordFailure, recordSuccess, isHealthy, getHealthRecords, healthMonitor } from './internal/health.js';
 import type { MediaKind, ProviderCategory, ProviderHealthRecord, ProviderId, ProviderInput, RawDownload, RawStream, RawSubtitle, UniversalResponse } from './internal/types.js';
 import { resolveTitle, type ResolvedTitle, type IdSystem } from './internal/resolver.js';
 import { readManifestEntries, checkProviderIdsFreshness, type ManifestProviderEntry } from './internal/manifest.js';
 import { providerLogger, startProviderLogArchiver, flushProviderLogs } from './internal/logging.js';
+import { createSubtitleProxyUrl, serveSubtitleToken } from './internal/subtitleProxy.js';
 
 const app = Fastify({ logger: false, trustProxy: true });
 
@@ -18,6 +19,13 @@ const env = {
   daratechKey: process.env.DARATECH_API_KEY ?? '',
   tmdbKey: process.env.TMDB_API_KEY ?? '',
   adminKey: process.env.ADMIN_KEY ?? '',
+  subdlKey: process.env.SUBDL_API_KEY ?? '',
+  opensubtitlesKey: process.env.OPENSUBTITLES_API_KEY ?? '',
+  jimakuKey: process.env.JIMAKU_API_KEY ?? '',
+  // Secret used to seal SubDL archive references into /subtitles/p capability
+  // tokens. Falls back to the internals key so one service can issue/serve its
+  // own links without extra config.
+  subtitleTokenSecret: process.env.SUBTITLE_PROXY_TOKEN_SECRET ?? process.env.INTERNALS_KEY ?? '',
 };
 
 // ─── Config display (plain output, no timestamps/levels) ──────────────────────────
@@ -27,6 +35,10 @@ const configChecks = [
   { label: 'Admin Key', value: env.adminKey, required: true },
   { label: 'Moviebox Secret', value: env.movieboxSecret, required: false },
   { label: 'Daratech Key', value: env.daratechKey, required: false },
+  { label: 'SubDL Key', value: env.subdlKey, required: false },
+  { label: 'OpenSubtitles Key', value: env.opensubtitlesKey, required: false },
+  { label: 'Jimaku Key', value: env.jimakuKey, required: false },
+  { label: 'Subtitle Token Secret', value: env.subtitleTokenSecret, required: false },
 ];
 
 let hasMissingRequired = false;
@@ -64,15 +76,17 @@ type MediaType = 'movies' | 'series' | 'anime';
 type ManifestMediaType = 'movies' | 'series' | 'anime';
 type Capability = 'streaming' | 'downloading' | 'subtitle';
 
-const PRIORITY_FIELD: Record<Exclude<Capability, 'subtitle'>, 'priority_stream' | 'priority_download'> = {
+const PRIORITY_FIELD: Record<Capability, 'priority_stream' | 'priority_download' | 'priority_subtitles'> = {
   streaming: 'priority_stream',
   downloading: 'priority_download',
+  subtitle: 'priority_subtitles',
 };
 
 /** Interface for testing a single provider without fallback (used by the health monitor). */
 export interface ProviderTester {
   testStream: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; anilist_id?: number; tmdb_id?: number; title: string; episode?: number }) => Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }>;
   testDownload: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; tmdb_id?: number; title: string; season?: number; episode?: number }) => Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }>;
+  testSubtitles: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; anilist_id?: number; tmdb_id?: number; imdb_id?: string; title: string; season?: number; episode?: number }) => Promise<{ subtitles: RawSubtitle[] }>;
 }
 
 interface ScheduledProvider {
@@ -181,15 +195,6 @@ class ProviderRegistry {
 
   /** Returns the priority for a declared capability, or null after emitting a clear warning. */
   private readPriority(entry: ManifestProviderEntry, capability: Capability): number | null {
-    if (capability === 'subtitle') {
-      // No provider delivers standalone subtitles yet; accept but do not schedule.
-      const raw = entry.priority_subtitles;
-      if (raw === undefined) {
-        providerLogger.warn('manifest', `Provider "${entry.name}" declares subtitle support without "priority_subtitles" — subtitles capability ignored for now`);
-        return null;
-      }
-      return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : null;
-    }
     const field = PRIORITY_FIELD[capability];
     const raw = entry[field];
     if (raw === undefined || raw === null) {
@@ -329,6 +334,12 @@ function providerConfig(name: ProviderId): unknown {
       return env.tmdbKey;
     case 'moviesdrive':
       return env.tmdbKey;
+    case 'subdl':
+      return env.subdlKey;
+    case 'opensubtitles':
+      return env.opensubtitlesKey;
+    case 'jimaku':
+      return env.jimakuKey;
     default:
       return undefined;
   }
@@ -341,8 +352,8 @@ function providerConfig(name: ProviderId): unknown {
 // provider's health is measured independently.
 // ─────────────────────────────────────────────────────────────────────────────
 
-interface MovieFixture { type: 'movies'; tmdb_id?: number; title: string; year?: number }
-interface SeriesFixture { type: 'series'; tmdb_id?: number; title: string; season?: number; episode?: number }
+interface MovieFixture { type: 'movies'; tmdb_id?: number; imdb_id?: string; title: string; year?: number }
+interface SeriesFixture { type: 'series'; tmdb_id?: number; imdb_id?: string; title: string; season?: number; episode?: number }
 interface AnimeFixture { type: 'anime'; anilist_id?: number; title: string; episode?: number; dub?: boolean }
 
 function eligibleForTest(provider: ScheduledProvider, fixture: MovieFixture | SeriesFixture | AnimeFixture): boolean {
@@ -391,6 +402,31 @@ export const providerTester: ProviderTester = {
       return { downloads: [], subtitles: [] };
     } catch {
       return { downloads: [], subtitles: [] };
+    }
+  },
+
+  async testSubtitles(name: ProviderId, fixture: AnimeFixture | MovieFixture | SeriesFixture): Promise<{ subtitles: RawSubtitle[] }> {
+    const category = fixture.type as MediaType;
+    const ordered = registry.getOrdered(category, 'subtitle');
+    const provider = ordered.find(p => p.name === name);
+    if (!provider) return { subtitles: [] };
+
+    const fn = await resolveProviderFn(provider, 'subtitle');
+    if (!fn) return { subtitles: [] };
+
+    // Subtitle providers (SubDL, OpenSubtitles) match on tmdb id, so exercise the
+    // tmdb path for the health check: pass the fixture with imdb stripped, leaving
+    // tmdb_id as the lookup key. Anime keeps its anilist id.
+    const testInput = 'imdb_id' in fixture ? { ...fixture, imdb_id: undefined } : fixture;
+
+    try {
+      const result = (await fn(testInput, providerConfig(name))) as RawSubtitle[];
+      if (Array.isArray(result) && result.length) {
+        return { subtitles: result };
+      }
+      return { subtitles: [] };
+    } catch {
+      return { subtitles: [] };
     }
   },
 };
@@ -556,9 +592,63 @@ async function downloadsFor(value: any, query: Record<string, string | undefined
   return { downloads: collected, subtitles: [] };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// HTTP routes (request/response contracts unchanged)
-// ─────────────────────────────────────────────────────────────────────────────
+// ── Subtitles: standalone provider chain ──
+//
+// Unlike streams/downloads, subtitles are not "first provider wins": a title may
+// have tracks from several providers (SubDL + OpenSubtitles for movies, SubDL +
+// Jimaku for anime), and the caller wants all of them. So this chain runs every
+// healthy provider in priority order and merges their RawSubtitles.
+
+async function subtitlePass(value: ProviderInput): Promise<RawSubtitle[]> {
+  const category = value.type as MediaType;
+  const ordered = registry.getOrdered(category, 'subtitle');
+  const collected: RawSubtitle[] = [];
+  const attempted: string[] = [];
+
+  for (const provider of ordered) {
+    if (!isHealthy(provider.name, category as ProviderCategory)) {
+      providerLogger.debug(provider.name, `Subtitle provider suppressed by health tracker category=${category}`);
+      continue;
+    }
+    const fn = await resolveProviderFn(provider, 'subtitle');
+    if (!fn) continue;
+
+    attempted.push(provider.name);
+    try {
+      const result = (await fn(value, providerConfig(provider.name))) as RawSubtitle[];
+      if (Array.isArray(result) && result.length) {
+        recordSuccess(provider.name, category as ProviderCategory);
+        providerLogger.info(provider.name, `Subtitle provider returned tracks category=${category} count=${result.length}`);
+        collected.push(...result);
+      } else {
+        providerLogger.debug(provider.name, `Subtitle provider returned no tracks category=${category}`);
+      }
+    } catch (error) {
+      recordFailure(provider.name, category as ProviderCategory, error);
+      providerLogger.error(provider.name, `Subtitle provider request failed category=${category}: ${safeProviderError(error)}`);
+    }
+  }
+
+  if (!collected.length) {
+    providerLogger.info('subtitles', `No subtitle tracks found category=${value.type} attempted=${attempted.join(',') || '(none)'}`);
+  }
+  return collected;
+}
+
+/**
+ * Seal SubDL archive references into /subtitles/p capability urls so the result
+ * url is directly playable. Other providers (OpenSubtitles, Jimaku) already
+ * return direct file urls and pass through untouched. A SubDL track that fails to
+ * seal (no secret) is dropped rather than exported as an unplayable archive.
+ */
+async function sealSubdlUrls(subtitles: RawSubtitle[], origin: string): Promise<RawSubtitle[]> {
+  const sealed = await Promise.all(subtitles.map(async (subtitle) => {
+    if (subtitle.provider !== 'subdl') return subtitle;
+    const url = await createSubtitleProxyUrl(env.subtitleTokenSecret, subtitle, origin);
+    return url ? { ...subtitle, url } : null;
+  }));
+  return sealed.filter((item): item is RawSubtitle => item !== null);
+}
 
 await app.register(cors, {
   origin: ['https://media.byspun.xyz', 'https://torii.byspun.xyz'],
@@ -569,6 +659,8 @@ await app.register(cors, {
 app.addHook('onRequest', async (request, reply) => {
   const requestPath = new URL(request.url, 'http://provider.local').pathname;
   if (requestPath === '/health') return;
+  // The subtitle proxy is browser-facing: the capability token IS the auth.
+  if (requestPath === '/subtitles/p') return;
   if (requestPath.startsWith('/admin/')) {
     if (!env.adminKey) {
       return reply.code(503).send({
@@ -716,7 +808,7 @@ function envelope(title: string, type: ProviderCategory, meta: ResponseMeta, med
   return { title, type, id: meta.id, idSystem: meta.idSystem, media, results };
 }
 
-async function dispatchStream(value: ProviderInput, meta: ResponseMeta, reply: any): Promise<Response> {
+async function dispatchStream(value: ProviderInput, meta: ResponseMeta, reply: any, _request: any): Promise<Response> {
   const result = await streamFor(value);
   if (!result.streams.length) {
     return reply.code(503).send({
@@ -730,9 +822,9 @@ async function dispatchStream(value: ProviderInput, meta: ResponseMeta, reply: a
   return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'streams', results));
 }
 
-async function dispatchDownload(value: ProviderInput, meta: ResponseMeta, reply: any, query: Record<string, string | undefined>): Promise<Response> {
+async function dispatchDownload(value: ProviderInput, meta: ResponseMeta, reply: any, request: any): Promise<Response> {
   // Bulk (no season/episode on a series) is enumerated inside downloadsFor.
-  const result = await downloadsFor(value, query);
+  const result = await downloadsFor(value, request.query as Record<string, string | undefined>);
   if (!result.downloads.length) {
     return reply.code(503).send({
       code: 'DOWNLOADS_UNAVAILABLE',
@@ -744,6 +836,16 @@ async function dispatchDownload(value: ProviderInput, meta: ResponseMeta, reply:
   // Drop the 0:0 "ungrouped" sentinel; real episodes carry season/episode.
   const results = normalizeDownloads(groupDownloads(result.downloads));
   return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'downloads', results));
+}
+
+async function dispatchSubtitles(value: ProviderInput, meta: ResponseMeta, reply: any, request: any): Promise<Response> {
+  const raw = await subtitlePass(value);
+  // SubDL archives are sealed into playable /subtitles/p urls; other providers
+  // already return direct file urls and pass through.
+  const origin = `${request.protocol}://${request.headers.host}`;
+  const sealed = await sealSubdlUrls(raw, origin);
+  const results = normalizeSubtitles(sealed);
+  return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'subtitles', results));
 }
 
 /**
@@ -759,13 +861,12 @@ function groupDownloads(values: RawDownload[]): RawDownload[] {
 
 function registerCapability(
   capability: 'stream' | 'download' | 'subtitles',
-  dispatch: (value: ProviderInput, meta: ResponseMeta, reply: any, query: Record<string, string | undefined>) => Promise<Response>,
+  dispatch: (value: ProviderInput, meta: ResponseMeta, reply: any, request: any) => Promise<Response>,
 ): void {
   const path = capability === 'subtitles' ? '/subtitles' : `/${capability}`;
 
   // ID-based: /<cap>/:type/:idSystem/:id
   app.get(`${path}/:type/:idSystem/:id`, async (request, reply) => {
-    if (capability === 'subtitles') return reply.send(envelope('', 'movies', { id: '', idSystem: 'tmdb' }, 'subtitles', [])); // subtitles wired in a later session
     const parsed = parseRoute(request);
     if (typeof parsed === 'string') return reply.code(400).send(badRequest(parsed));
     const params = request.params as Record<string, string>;
@@ -788,12 +889,11 @@ function registerCapability(
     if (typeof built === 'string') return reply.code(400).send(badRequest(built));
     // Echo the requested id/idSystem verbatim — never the translated value.
     const meta: ResponseMeta = { id: String(params.id), idSystem: idSystem as IdSystem };
-    return dispatch(built, meta, reply, parsed.query);
+    return dispatch(built, meta, reply, request);
   });
 
   // Search-based: /<cap>/:type/search?title=&year=
   app.get(`${path}/:type/search`, async (request, reply) => {
-    if (capability === 'subtitles') return reply.send(envelope('', 'movies', { id: '', idSystem: 'tmdb' }, 'subtitles', [])); // subtitles wired in a later session
     const parsed = parseRoute(request);
     if (typeof parsed === 'string') return reply.code(400).send(badRequest(parsed));
     const title = String(parsed.query.title ?? '').trim();
@@ -825,7 +925,7 @@ function registerCapability(
     if (typeof built === 'string') return reply.code(400).send(badRequest(built));
     // Search has no caller-supplied id: echo the resolved canonical id (lean a).
     const meta: ResponseMeta = searchMeta(parsed.category, resolved);
-    return dispatch(built, meta, reply, parsed.query);
+    return dispatch(built, meta, reply, request);
   });
 }
 
@@ -915,7 +1015,26 @@ async function resolveAnimeIdByTitle(title: string): Promise<number | null> {
 
 registerCapability('stream', dispatchStream);
 registerCapability('download', dispatchDownload);
-registerCapability('subtitles', async (value, _meta, reply) => reply.send(envelope(value.title, value.type as ProviderCategory, { id: '', idSystem: 'tmdb' }, 'subtitles', [])));
+registerCapability('subtitles', dispatchSubtitles);
+
+// GET /subtitles/p?t=<capability-token>
+// Provider-layer subtitle proxy. SubDL results are archives, so the /subtitles
+// flow seals each into a token and exports a url here; this endpoint verifies the
+// token, fetches + unzips + converts the track to VTT, and streams it. Public (no
+// internals key): the token is the capability. OpenSubtitles/Jimaku never use
+// this — they return direct file urls.
+app.get('/subtitles/p', async (request, reply) => {
+  const token = String((request.query as Record<string, string | undefined>).t ?? '');
+  if (!token) return reply.code(400).send({ code: 'BAD_REQUEST', error: 'Missing subtitle reference.' });
+  const served = await serveSubtitleToken(env.subtitleTokenSecret, token);
+  if (!served) return reply.code(403).send({ code: 'SECURE_LINK_ERROR', error: 'Invalid or expired subtitle reference.' });
+  return reply
+    .header('Content-Type', 'text/vtt; charset=utf-8')
+    .header('Content-Disposition', `inline; filename="${served.languageCode || 'subtitle'}.vtt"`)
+    .header('Cache-Control', 'private, max-age=900')
+    .header('X-Content-Type-Options', 'nosniff')
+    .send(served.body);
+});
 
 app.post('/admin/logs/flush', async (_request, reply) => {
   const result = await flushProviderLogs();
@@ -933,7 +1052,15 @@ app.setErrorHandler((_error, _request, reply) => reply.code(500).send({
 startProviderLogArchiver();
 
 // Register resolution functions with health monitor after both are defined
-healthMonitor.setResolutionFunctions(streamFor, downloadsFor, { testStream: providerTester.testStream.bind(providerTester), testDownload: providerTester.testDownload.bind(providerTester) });
+healthMonitor.setResolutionFunctions(streamFor, downloadsFor, { testStream: providerTester.testStream.bind(providerTester), testDownload: providerTester.testDownload.bind(providerTester), testSubtitles: providerTester.testSubtitles.bind(providerTester) }, (name) => {
+  // A subtitle provider with no key configured can't be tested — report unknown.
+  switch (name) {
+    case 'subdl': return Boolean(env.subdlKey);
+    case 'opensubtitles': return Boolean(env.opensubtitlesKey);
+    case 'jimaku': return Boolean(env.jimakuKey);
+    default: return true;
+  }
+});
 
 // Start health monitor scheduler (now with test functions available)
 healthMonitor.startScheduler();
