@@ -89,8 +89,9 @@ function cleanupDedupeCache(): void {
     }
   }
 }
-// Cleanup stale entries every minute.
-setInterval(cleanupDedupeCache, 60000);
+// Cleanup stale entries every minute. `unref()` so this background timer never
+// keeps the process (or a test runner) alive on its own.
+setInterval(cleanupDedupeCache, 60000).unref?.();
 
 export function formatLogLine(
   service: LogService,

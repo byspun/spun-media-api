@@ -2,12 +2,13 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import 'dotenv/config';
 import { normalizeDownloads, normalizeStreams, normalizeSubtitles, attachedSubtitles } from './internal/normalizer.js';
-import { recordFailure, recordSuccess, isHealthy, getHealthRecords, healthMonitor } from './internal/health.js';
+import { recordFailure, recordSuccess, isHealthy, getHealthRecords, hydrateHealthRecords, healthMonitor } from './internal/health.js';
 import type { MediaKind, ProviderCategory, ProviderHealthRecord, ProviderId, ProviderInput, RawDownload, RawStream, RawSubtitle, UniversalResponse } from './internal/types.js';
 import { resolveTitle, type ResolvedTitle, type IdSystem } from './internal/resolver.js';
 import { readManifestEntries, checkProviderIdsFreshness, type ManifestProviderEntry } from './internal/manifest.js';
 import { providerLogger, startProviderLogArchiver, flushProviderLogs } from './internal/logging.js';
 import { createSubtitleProxyUrl, serveSubtitleToken } from './internal/subtitleProxy.js';
+import { isProviderEligible } from './internal/eligibility.js';
 
 const app = Fastify({ logger: false, trustProxy: true });
 
@@ -24,6 +25,12 @@ const env = {
   // tokens. Falls back to the internals key so one service can issue/serve its
   // own links without extra config.
   subtitleTokenSecret: process.env.SUBTITLE_PROXY_TOKEN_SECRET ?? process.env.INTERNALS_KEY ?? '',
+  // Public base URL used to build browser-facing links (e.g. sealed subtitle
+  // proxy urls). Derived from the request would trust the incoming Host header,
+  // which is attacker-controllable; a configured value is authoritative. Falls
+  // back to the Spün media host, and finally to the request origin only when
+  // nothing is configured (see publicOrigin()).
+  publicBaseUrl: process.env.PUBLIC_BASE_URL ?? 'https://media.byspun.xyz',
 };
 
 // ─── Config display (plain output, no timestamps/levels) ──────────────────────────
@@ -36,6 +43,7 @@ const configChecks = [
   { label: 'OpenSubtitles Key', value: env.opensubtitlesKey, required: false },
   { label: 'Jimaku Key', value: env.jimakuKey, required: false },
   { label: 'Subtitle Token Secret', value: env.subtitleTokenSecret, required: false },
+  { label: 'Public Base URL', value: env.publicBaseUrl, required: false },
 ];
 
 let hasMissingRequired = false;
@@ -81,9 +89,9 @@ const PRIORITY_FIELD: Record<Capability, 'priority_stream' | 'priority_download'
 
 /** Interface for testing a single provider without fallback (used by the health monitor). */
 export interface ProviderTester {
-  testStream: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; anilist_id?: number; tmdb_id?: number; title: string; episode?: number }) => Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }>;
-  testDownload: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; tmdb_id?: number; title: string; season?: number; episode?: number }) => Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }>;
-  testSubtitles: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; anilist_id?: number; tmdb_id?: number; imdb_id?: string; title: string; season?: number; episode?: number }) => Promise<{ subtitles: RawSubtitle[] }>;
+  testStream: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; anilist_id?: number; tmdb_id?: number; title: string; episode?: number }, signal?: AbortSignal) => Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }>;
+  testDownload: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; tmdb_id?: number; title: string; season?: number; episode?: number }, signal?: AbortSignal) => Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }>;
+  testSubtitles: (name: ProviderId, fixture: { type: 'movies' | 'series' | 'anime'; anilist_id?: number; tmdb_id?: number; imdb_id?: string; title: string; season?: number; episode?: number }, signal?: AbortSignal) => Promise<{ subtitles: RawSubtitle[] }>;
 }
 
 interface ScheduledProvider {
@@ -277,7 +285,7 @@ if (providerIdsWarning) providerLogger.warn('manifest', providerIdsWarning);
 // to load or lacks the export is reported and skipped, never crashing a request.
 // ─────────────────────────────────────────────────────────────────────────────
 
-type ProviderFn = (input: any, config?: any) => Promise<unknown>;
+type ProviderFn = (input: any, config?: any, signal?: AbortSignal) => Promise<unknown>;
 
 const moduleCache = new Map<string, Record<string, unknown>>();
 
@@ -361,7 +369,7 @@ function eligibleForTest(provider: ScheduledProvider, fixture: MovieFixture | Se
 }
 
 export const providerTester: ProviderTester = {
-  async testStream(name: ProviderId, fixture: AnimeFixture | MovieFixture | SeriesFixture): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
+  async testStream(name: ProviderId, fixture: AnimeFixture | MovieFixture | SeriesFixture, signal?: AbortSignal): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
     const category = fixture.type as MediaType;
     const ordered = registry.getOrdered(category, 'streaming');
     const provider = ordered.find(p => p.name === name);
@@ -372,7 +380,7 @@ export const providerTester: ProviderTester = {
     if (!fn) return { streams: [], subtitles: [] };
 
     try {
-      const result = (await fn(fixture, providerConfig(name))) as RawStream[];
+      const result = (await fn(fixture, providerConfig(name), signal)) as RawStream[];
       if (Array.isArray(result) && result.length) {
         return { streams: result, subtitles: attachedSubtitles(result) };
       }
@@ -382,7 +390,7 @@ export const providerTester: ProviderTester = {
     }
   },
 
-  async testDownload(name: ProviderId, fixture: MovieFixture | SeriesFixture): Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }> {
+  async testDownload(name: ProviderId, fixture: MovieFixture | SeriesFixture, signal?: AbortSignal): Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }> {
     const category = fixture.type as MediaType;
     const ordered = registry.getOrdered(category, 'downloading');
     const provider = ordered.find(p => p.name === name);
@@ -392,7 +400,7 @@ export const providerTester: ProviderTester = {
     if (!fn) return { downloads: [], subtitles: [] };
 
     try {
-      const result = (await fn(fixture, providerConfig(name))) as RawDownload[];
+      const result = (await fn(fixture, providerConfig(name), signal)) as RawDownload[];
       if (Array.isArray(result) && result.length) {
         return { downloads: result, subtitles: [] };
       }
@@ -402,7 +410,7 @@ export const providerTester: ProviderTester = {
     }
   },
 
-  async testSubtitles(name: ProviderId, fixture: AnimeFixture | MovieFixture | SeriesFixture): Promise<{ subtitles: RawSubtitle[] }> {
+  async testSubtitles(name: ProviderId, fixture: AnimeFixture | MovieFixture | SeriesFixture, signal?: AbortSignal): Promise<{ subtitles: RawSubtitle[] }> {
     const category = fixture.type as MediaType;
     const ordered = registry.getOrdered(category, 'subtitle');
     const provider = ordered.find(p => p.name === name);
@@ -417,7 +425,7 @@ export const providerTester: ProviderTester = {
     const testInput = 'imdb_id' in fixture ? { ...fixture, imdb_id: undefined } : fixture;
 
     try {
-      const result = (await fn(testInput, providerConfig(name))) as RawSubtitle[];
+      const result = (await fn(testInput, providerConfig(name), signal)) as RawSubtitle[];
       if (Array.isArray(result) && result.length) {
         return { subtitles: result };
       }
@@ -433,20 +441,12 @@ export const providerTester: ProviderTester = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Which registered providers may run for this input, derived from the manifest's
- * `supportedIds` rather than hardcoded ID checks. A provider with an empty
- * `supportedIds` list is title/fuzzy-only and always eligible; otherwise the
- * input must carry at least one ID system the provider declares.
+ * Which registered providers may run for this input. Shared, capability-aware
+ * check (internal/eligibility.ts) applied identically to streaming,
+ * downloading, and subtitles so the three capabilities cannot drift apart.
  */
 function eligibleForStream(provider: ScheduledProvider, value: any): boolean {
-  if (value.type === 'anime') {
-    if (!provider.supportedIds.length) return true;
-    return (Number.isFinite(value.anilist_id) && provider.supportedIds.includes('anilist'))
-      || (Number.isFinite(value.mal_id) && provider.supportedIds.includes('mal'));
-  }
-  if (!provider.supportedIds.length) return true;
-  return (Number.isFinite(value.tmdb_id) && provider.supportedIds.includes('tmdb'))
-    || (typeof value.imdb_id === 'string' && value.imdb_id.length > 0 && provider.supportedIds.includes('imdb'));
+  return isProviderEligible(provider, value);
 }
 
 async function streamPass(value: any): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
@@ -525,6 +525,7 @@ async function downloadPass(value: any): Promise<{ downloads: RawDownload[]; sub
   const attempted: string[] = [];
 
   for (const provider of ordered) {
+    if (!eligibleForStream(provider, value)) continue;
     if (!isHealthy(provider.name, category as ProviderCategory)) {
       providerLogger.debug(provider.name, `Download provider suppressed by health tracker category=${category}`);
       continue;
@@ -620,6 +621,7 @@ async function subtitlePass(value: ProviderInput): Promise<RawSubtitle[]> {
   const attempted: string[] = [];
 
   for (const provider of ordered) {
+    if (!eligibleForStream(provider, value)) continue;
     if (!isHealthy(provider.name, category as ProviderCategory)) {
       providerLogger.debug(provider.name, `Subtitle provider suppressed by health tracker category=${category}`);
       continue;
@@ -849,10 +851,27 @@ async function dispatchSubtitles(value: ProviderInput, meta: ResponseMeta, reply
   const raw = await subtitlePass(value);
   // SubDL archives are sealed into playable /subtitles/p urls; other providers
   // already return direct file urls and pass through.
-  const origin = `${request.protocol}://${request.headers.host}`;
-  const sealed = await sealSubdlUrls(raw, origin);
+  const sealed = await sealSubdlUrls(raw, publicOrigin(request));
   const results = normalizeSubtitles(sealed);
   return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'subtitles', results));
+}
+
+/**
+ * Origin for browser-facing links. Prefers the configured PUBLIC_BASE_URL so a
+ * spoofed Host header can't poison generated urls; only falls back to the
+ * request origin when no valid configuration exists.
+ */
+function publicOrigin(request: any): string {
+  const configured = env.publicBaseUrl;
+  if (configured) {
+    try {
+      const url = new URL(configured);
+      if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin;
+    } catch {
+      // fall through to request origin
+    }
+  }
+  return `${request.protocol}://${request.headers.host}`;
 }
 
 /**
@@ -1068,6 +1087,10 @@ healthMonitor.setResolutionFunctions(streamFor, downloadsFor, { testStream: prov
     default: return true;
   }
 });
+
+// Hydrate persisted request-time health records before serving (best-effort;
+// no-op when DATABASE_URL is not configured).
+hydrateHealthRecords().catch((error) => providerLogger.warn('health', `Health hydration skipped: ${String(error)}`));
 
 // Start health monitor scheduler (now with test functions available)
 healthMonitor.startScheduler();

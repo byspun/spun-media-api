@@ -13,6 +13,122 @@ import { providerLogger } from './logging.js';
 import { readManifestEntries, type ManifestProviderEntry } from './manifest.js';
 import type { ProviderCategory, ProviderHealthRecord, ProviderId } from './types.js';
 
+// ─── Health state persistence ──────────────────────────────────────────────────
+//
+// Health results live in an in-memory Map for fast request-time reads, but are
+// mirrored to shared persistent storage so a restart (or a second service
+// instance) does not reset them. Storage is optional: when DATABASE_URL is not
+// configured the monitor keeps the in-memory Map as a safe fallback and never
+// blocks provider resolution. `postgres` is already a project dependency and is
+// the deployment's shared store, so it is used here without new infrastructure.
+
+// The postgres tag function: callable as a template tag AND as a helper to
+// build insert/update values (db(record)). Typed loosely to allow both forms.
+type Sql = {
+  (strings: TemplateStringsArray, ...values: any[]): any;
+  (record: Record<string, unknown>): any;
+};
+
+let sql: Sql | null = null;
+let persistenceInit: Promise<void> | null = null;
+
+/**
+ * Initializes persistence once. Uses `postgres` (already a project dependency)
+ * against DATABASE_URL — the deployment's shared store. When DATABASE_URL is not
+ * configured, or the connection fails, the monitor keeps the in-memory Map as a
+ * safe fallback and never blocks provider resolution.
+ */
+async function initPersistence(): Promise<void> {
+  const connection = process.env.DATABASE_URL;
+  if (!connection) {
+    providerLogger.info('health', 'DATABASE_URL not set — health state is in-memory only (safe fallback)');
+    return;
+  }
+  try {
+    const { default: postgres } = await import('postgres');
+    sql = postgres(connection, { max: 4, idle_timeout: 20, connect_timeout: 10 }) as Sql;
+    providerLogger.info('health', 'Health state persistence enabled (postgres)');
+  } catch (error) {
+    providerLogger.warn('health', `Health persistence unavailable — using in-memory fallback: ${String(error)}`);
+    sql = null;
+  }
+}
+
+function getSql(): Sql | null {
+  if (!persistenceInit) persistenceInit = initPersistence();
+  return sql;
+}
+
+let schemaReady: Promise<void> | null = null;
+
+async function ensureSchema(): Promise<void> {
+  const db = getSql();
+  if (!db) return;
+  if (!schemaReady) {
+    schemaReady = (async () => {
+      await db`CREATE TABLE IF NOT EXISTS provider_health (
+        provider_id text NOT NULL,
+        content_type text NOT NULL,
+        status text NOT NULL,
+        last_success_at text,
+        last_failure_at text,
+        consecutive_failures integer NOT NULL DEFAULT 0,
+        last_error text,
+        checked_at text NOT NULL,
+        PRIMARY KEY (provider_id, content_type)
+      )`;
+    })();
+  }
+  await schemaReady;
+}
+
+/** Loads persisted request-time records into the in-memory map (best-effort). */
+export async function hydrateHealthRecords(): Promise<void> {
+  await getSql();
+  const db = sql;
+  if (!db) return;
+  try {
+    await ensureSchema();
+    const rows = await db`SELECT * FROM provider_health`;
+    let count = 0;
+    for (const row of rows) {
+      const id = `${row.provider_id}:${row.content_type}`;
+      if (!records.has(id)) {
+        records.set(id, {
+          provider_id: row.provider_id as ProviderId,
+          content_type: row.content_type as ProviderCategory,
+          status: row.status as ProviderHealthRecord['status'],
+          last_success_at: (row.last_success_at as string | null) ?? null,
+          last_failure_at: (row.last_failure_at as string | null) ?? null,
+          consecutive_failures: Number(row.consecutive_failures ?? 0),
+          last_error: (row.last_error as string | null) ?? null,
+          checked_at: (row.checked_at as string | null) ?? new Date().toISOString(),
+        });
+        count++;
+      }
+    }
+    providerLogger.info('health', `Hydrated ${count} persisted health record(s)`);
+  } catch (error) {
+    providerLogger.warn('health', `Health record hydration failed — continuing in-memory: ${String(error)}`);
+  }
+}
+
+/** Upserts a single request-time record to persistent storage (fire-and-forget). */
+function persistRecord(record: ProviderHealthRecord): void {
+  void (async () => {
+    await getSql();
+    const db = sql;
+    if (!db) return;
+    try {
+      await ensureSchema();
+      const values = db(record as unknown as Record<string, unknown>);
+      await db`INSERT INTO provider_health ${values} ON CONFLICT (provider_id, content_type) DO UPDATE SET ${values}`;
+    } catch (error) {
+      providerLogger.debug('health', `Health record persist skipped: ${String(error)}`);
+    }
+  })();
+}
+
 // ─── Request-time health tracking ──────────────────────────────────────────────
 
 const records = new Map<string, ProviderHealthRecord>();
@@ -48,6 +164,7 @@ export function recordSuccess(providerId: ProviderId, category: ProviderCategory
   record.consecutive_failures = 0;
   record.last_error = null;
   record.checked_at = new Date().toISOString();
+  persistRecord({ ...record });
 }
 
 export function recordFailure(providerId: ProviderId, category: ProviderCategory, error: unknown): void {
@@ -57,6 +174,7 @@ export function recordFailure(providerId: ProviderId, category: ProviderCategory
   record.last_error = error instanceof Error ? error.message.slice(0, 240) : String(error ?? 'provider failure').slice(0, 240);
   record.status = record.consecutive_failures >= SUPPRESSION_FAILURES ? 'down' : 'degraded';
   record.checked_at = new Date().toISOString();
+  persistRecord({ ...record });
 }
 
 export function isHealthy(providerId: ProviderId, category: ProviderCategory): boolean {
@@ -208,9 +326,9 @@ export class HealthMonitor {
   private lastHealthCheckAt: Date | null = null;
   private streamForFn: ((value: any) => Promise<{ streams: any[]; subtitles: any[] }>) | null = null;
   private downloadsForFn: ((value: any) => Promise<{ downloads: any[]; subtitles: any[] }>) | null = null;
-  private testStreamFn: ((name: string, fixture: any) => Promise<{ streams: any[]; subtitles: any[] }>) | null = null;
-  private testDownloadsFn: ((name: string, fixture: any) => Promise<{ downloads: any[]; subtitles: any[] }>) | null = null;
-  private testSubtitlesFn: ((name: string, fixture: any) => Promise<{ subtitles: any[] }>) | null = null;
+  private testStreamFn: ((name: string, fixture: any, signal?: AbortSignal) => Promise<{ streams: any[]; subtitles: any[] }>) | null = null;
+  private testDownloadsFn: ((name: string, fixture: any, signal?: AbortSignal) => Promise<{ downloads: any[]; subtitles: any[] }>) | null = null;
+  private testSubtitlesFn: ((name: string, fixture: any, signal?: AbortSignal) => Promise<{ subtitles: any[] }>) | null = null;
   /**
    * Reports whether a provider has the credentials it needs to be tested. A
    * provider whose key is missing is reported as "unknown" (not "down") — it
@@ -218,7 +336,11 @@ export class HealthMonitor {
    */
   private isProviderConfigured: (name: string) => boolean = () => true;
 
-  constructor() {
+  /** Per-check timeout in ms. Overridable for tests; defaults to 120s. */
+  private timeoutMs: number;
+
+  constructor(timeoutMs = 120_000) {
+    this.timeoutMs = timeoutMs;
     this.loadManifest();
   }
 
@@ -236,9 +358,9 @@ export class HealthMonitor {
     streamFor: (value: any) => Promise<{ streams: any[]; subtitles: any[] }>,
     downloadsFor: (value: any) => Promise<{ downloads: any[]; subtitles: any[] }>,
     tester?: {
-      testStream: (name: string, fixture: any) => Promise<{ streams: any[]; subtitles: any[] }>;
-      testDownload: (name: string, fixture: any) => Promise<{ downloads: any[]; subtitles: any[] }>;
-      testSubtitles: (name: string, fixture: any) => Promise<{ subtitles: any[] }>;
+      testStream: (name: string, fixture: any, signal?: AbortSignal) => Promise<{ streams: any[]; subtitles: any[] }>;
+      testDownload: (name: string, fixture: any, signal?: AbortSignal) => Promise<{ downloads: any[]; subtitles: any[] }>;
+      testSubtitles: (name: string, fixture: any, signal?: AbortSignal) => Promise<{ subtitles: any[] }>;
     },
     isProviderConfigured?: (name: string) => boolean,
   ): void {
@@ -283,7 +405,7 @@ export class HealthMonitor {
   }
 
 /** Run a single provider health check */
-  private async checkProvider(job: HealthCheckJob): Promise<ProviderHealthResult> {
+  private async checkProvider(job: HealthCheckJob, signal?: AbortSignal): Promise<ProviderHealthResult> {
     const { provider, capability, fixture } = job;
     const startTime = Date.now();
 
@@ -304,7 +426,7 @@ export class HealthMonitor {
 
       if (capability === 'streaming') {
         if (!this.testStreamFn) throw new Error('Stream test function not registered');
-        result = await this.testStreamFn(provider, fixture);
+        result = await this.testStreamFn(provider, fixture, signal);
         // Check if we got valid streams with URLs
         const streams = result.streams ?? [];
         const validStream = streams.find(s => s && typeof s.url === 'string' && s.url.startsWith('http'));
@@ -320,7 +442,7 @@ export class HealthMonitor {
 
         // If primary fixture failed and this is an anime provider, try fallback fixture
         if (fixture.type === 'anime') {
-          const fallbackResult = await this.testStreamFn(provider, ANIME_FALLBACK_FIXTURE);
+          const fallbackResult = await this.testStreamFn(provider, ANIME_FALLBACK_FIXTURE, signal);
           const fallbackStreams = fallbackResult.streams ?? [];
           const fallbackValid = fallbackStreams.find(s => s && typeof s.url === 'string' && s.url.startsWith('http'));
 
@@ -344,7 +466,7 @@ export class HealthMonitor {
         };
       } else if (capability === 'downloading') {
         if (!this.testDownloadsFn) throw new Error('Download test function not registered');
-        result = await this.testDownloadsFn(provider, fixture);
+        result = await this.testDownloadsFn(provider, fixture, signal);
         const downloads = result.downloads ?? [];
         const validDownload = downloads.find(d => d && typeof d.url === 'string' && d.url.startsWith('http'));
 
@@ -366,7 +488,7 @@ export class HealthMonitor {
       } else {
         // subtitle
         if (!this.testSubtitlesFn) throw new Error('Subtitle test function not registered');
-        result = await this.testSubtitlesFn(provider, fixture);
+        result = await this.testSubtitlesFn(provider, fixture, signal);
         const subtitles = result.subtitles ?? [];
         // A healthy subtitle result carries a playable url (the sealed /subtitles/p
         // link for SubDL, or a direct file url for OpenSubtitles/Jimaku).
@@ -383,7 +505,7 @@ export class HealthMonitor {
 
         // Anime subtitle providers (Jimaku) may need the fallback fixture.
         if (fixture.type === 'anime') {
-          const fallbackResult = await this.testSubtitlesFn(provider, ANIME_FALLBACK_FIXTURE);
+          const fallbackResult = await this.testSubtitlesFn(provider, ANIME_FALLBACK_FIXTURE, signal);
           const fallbackValid = (fallbackResult.subtitles ?? []).find(s => s && typeof s.url === 'string' && (s.url.startsWith('http') || s.url.startsWith('data:')));
           if (fallbackValid) {
             return {
@@ -439,36 +561,28 @@ export class HealthMonitor {
 
     const results = new Map<string, ProviderHealthResult>();
 
-    // Run checks with individual timeouts and error isolation
-    const checkPromises = jobs.map(async (job) => {
-      const timeoutMs = 120000; // 120 second timeout per provider — multi-hop download chains (moviesdrive) can take >60s under concurrent load
-      try {
-        const result = await Promise.race([
-          this.checkProvider(job),
-          new Promise<ProviderHealthResult>((_, reject) =>
-            setTimeout(() => reject(new Error('Health check timeout')), timeoutMs)
-          ),
-        ]);
+    // Run checks with a bounded concurrency so a large provider list cannot
+    // overwhelm the service or hammer external providers. Each check has its own
+    // timeout that aborts the underlying request via AbortController (where the
+    // provider honours the signal) and always clears its timer.
+    const CONCURRENCY = 5;
+    const TIMEOUT_MS = this.timeoutMs; // multi-hop download chains (moviesdrive) can exceed 60s
+    let cursor = 0;
+
+    const worker = async (): Promise<void> => {
+      while (cursor < jobs.length) {
+        const job = jobs[cursor++];
+        const result = await this.runOneCheck(job, TIMEOUT_MS);
         results.set(job.provider, result);
-        // Only log non-healthy providers individually (warn)
         if (result.status !== 'healthy') {
           providerLogger.warn('health', `${job.provider}: ${result.status} (${result.responseTimeMs}ms)${result.error ? ` - ${result.error}` : ''}`);
         }
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        const result: ProviderHealthResult = {
-          provider: job.provider,
-          status: errorMsg.includes('timeout') ? 'degraded' : 'down',
-          responseTimeMs: null,
-          checkedAt: new Date().toISOString(),
-          error: errorMsg.slice(0, 200),
-        };
-        results.set(job.provider, result);
-        providerLogger.warn('health', `${job.provider}: ${result.status} - ${result.error}`);
       }
-    });
+    };
 
-    await Promise.all(checkPromises);
+    const workerCount = Math.min(CONCURRENCY, jobs.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
     this.isRunning = false;
     this.lastHealthCheckAt = new Date();
     // Store results in instance map for endpoint
@@ -488,6 +602,43 @@ export class HealthMonitor {
     }
     providerLogger.info('health', `${healthy} healthy, ${down} down, ${degraded} degraded, ${unknown} unknown`);
   }
+
+/**
+ * Runs a single health check with an abortable timeout. The AbortController is
+ * threaded to the provider test function when it accepts a signal, so a timed-out
+ * check stops consuming resources instead of running to completion in the
+ * background. The timer is always cleared. A failure here is isolated to this job.
+ */
+private async runOneCheck(job: HealthCheckJob, timeoutMs: number): Promise<ProviderHealthResult> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<ProviderHealthResult>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve({
+        provider: job.provider,
+        status: 'degraded',
+        responseTimeMs: null,
+        checkedAt: new Date().toISOString(),
+        error: 'Health check timeout',
+      });
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([this.checkProvider(job, controller.signal), timeout]);
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    return {
+      provider: job.provider,
+      status: errorMsg.includes('timeout') ? 'degraded' : 'down',
+      responseTimeMs: null,
+      checkedAt: new Date().toISOString(),
+      error: errorMsg.slice(0, 200),
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
   /** Get current health results for the endpoint */
   getHealthSummary(): {

@@ -9,7 +9,8 @@
     "dev":        "npm run gen:provider-ids && tsx watch index.ts",
     "start":      "node dist/providers/index.js",
     "build":      "npm run gen:provider-ids && tsc && npm run postbuild",
-    "type-check": "npm run gen:provider-ids && tsc --noEmit"
+    "type-check": "npm run gen:provider-ids && tsc --noEmit",
+    "test":       "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "fastify":          "^4.28.1",

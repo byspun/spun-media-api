@@ -154,3 +154,97 @@ export function writeProviderIds(): string[] {
   fs.writeFileSync(providerIdsPath(), generateProviderIdsSource(names), 'utf8');
   return names;
 }
+
+// ─── Manifest validation helpers (pure, unit-testable) ─────────────────────────
+
+export const VALID_MANIFEST_TYPES = ['movies', 'series', 'anime'] as const;
+export const VALID_CAPABILITIES = ['streaming', 'downloading', 'subtitle'] as const;
+export const VALID_ID_SYSTEMS = ['tmdb', 'imdb', 'anilist', 'mal'] as const;
+
+export interface ManifestValidationIssue {
+  name: string;
+  reason: string;
+}
+
+/**
+ * Validates a single manifest entry's required structure. Returns a list of
+ * human-readable issues (empty = valid). Pure so it can be unit-tested without
+ * loading the server. Does not check priorities (see findPriorityConflicts).
+ */
+export function validateManifestEntry(entry: ManifestProviderEntry): ManifestValidationIssue[] {
+  const issues: ManifestValidationIssue[] = [];
+  const name = typeof entry?.name === 'string' && entry.name ? entry.name : '(unnamed)';
+
+  if (typeof entry?.name !== 'string' || !entry.name) issues.push({ name, reason: 'missing string "name"' });
+  if (typeof entry?.module !== 'string' || !entry.module) issues.push({ name, reason: 'missing string "module"' });
+  if (typeof entry?.enabled !== 'boolean') issues.push({ name, reason: '"enabled" must be a boolean' });
+
+  if (!Array.isArray(entry?.type) || entry.type.length === 0) {
+    issues.push({ name, reason: '"type" must be a non-empty array' });
+  } else {
+    for (const t of entry.type) {
+      if (typeof t !== 'string' || !(VALID_MANIFEST_TYPES as readonly string[]).includes(t)) {
+        issues.push({ name, reason: `unknown media type "${String(t)}"` });
+      }
+    }
+  }
+
+  if (!Array.isArray(entry?.capabilities) || entry.capabilities.length === 0) {
+    issues.push({ name, reason: '"capabilities" must be a non-empty array' });
+  } else {
+    for (const c of entry.capabilities) {
+      if (typeof c !== 'string' || !(VALID_CAPABILITIES as readonly string[]).includes(c)) {
+        issues.push({ name, reason: `unknown capability "${String(c)}"` });
+      }
+    }
+  }
+
+  if (entry?.supportedIds !== undefined) {
+    if (!Array.isArray(entry.supportedIds) || !entry.supportedIds.every((id) => typeof id === 'string' && (VALID_ID_SYSTEMS as readonly string[]).includes(id))) {
+      issues.push({ name, reason: '"supportedIds" must be an array of valid id systems' });
+    }
+  }
+
+  return issues;
+}
+
+export interface PriorityConflict {
+  category: string;
+  capability: string;
+  priority: number;
+  names: string[];
+}
+
+/**
+ * Detects duplicate priorities among providers sharing a (media type, capability)
+ * slot — the manifest's conflict rule. Pure and unit-testable. `entries` must be
+ * the already type/capability-validated providers (the caller filters first).
+ */
+export function findPriorityConflicts(
+  entries: Array<{ name: string; type: string[]; capabilities: string[]; priority_stream?: unknown; priority_download?: unknown; priority_subtitles?: unknown }>,
+): PriorityConflict[] {
+  const fieldFor: Record<string, 'priority_stream' | 'priority_download' | 'priority_subtitles'> = {
+    streaming: 'priority_stream', downloading: 'priority_download', subtitle: 'priority_subtitles',
+  };
+  const conflicts: PriorityConflict[] = [];
+  for (const capability of VALID_CAPABILITIES) {
+    const field = fieldFor[capability];
+    for (const type of VALID_MANIFEST_TYPES) {
+      const byPriority = new Map<number, string[]>();
+      for (const entry of entries) {
+        if (!entry.type.includes(type) || !entry.capabilities.includes(capability)) continue;
+        const raw = entry[field];
+        if (raw === undefined || raw === null) continue;
+        const priority = Number(raw);
+        if (!Number.isFinite(priority) || priority < 0) continue;
+        const group = byPriority.get(priority);
+        if (group) group.push(entry.name);
+        else byPriority.set(priority, [entry.name]);
+      }
+      for (const [priority, names] of byPriority) {
+        if (names.length > 1) conflicts.push({ category: type, capability, priority, names });
+      }
+    }
+  }
+  return conflicts;
+}
