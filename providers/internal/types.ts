@@ -32,6 +32,7 @@ export interface RawDownload {
   url: string;
   format: 'mp4' | 'mkv' | 'dash';
   quality: StreamQuality;
+  audio?: string;
   size: string | null;
   filename: string | null;
   provider: ProviderId;
@@ -49,7 +50,6 @@ export interface ProviderResult {
 export interface MovieProviderInput {
   tmdb_id: number;
   imdb_id: string | null;
-  moviebox_id?: string | null;
   title: string;
   year: number | null;
 }
@@ -57,7 +57,6 @@ export interface MovieProviderInput {
 export interface SeriesProviderInput {
   tmdb_id: number;
   imdb_id: string | null;
-  moviebox_id?: string | null;
   title: string;
   year: number | null;
   season: number;

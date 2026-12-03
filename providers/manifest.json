@@ -21,7 +21,7 @@
 //                  "subtitle". A subtitle provider returns standalone subtitle tracks; it is
 //                  dispatched by the /subtitles routes, not by stream/download.
 //   supportedIds   ID systems this provider can actually use for lookup or matching:
-//                  "tmdb", "imdb", "anilist", "mal", "moviebox". Providers that rely purely on
+//                  "tmdb", "imdb", "anilist", "mal". Providers that rely purely on
 //                  title/fuzzy search get an empty array [].
 //                  Providers supporting multiple ID systems (e.g. both "anilist" and "mal")
 //                  can list them all — the health checker and metadata layer will pass
@@ -38,7 +38,7 @@
 //
 // Valid capabilities: "streaming", "downloading", "subtitle"
 //
-// Valid ID systems: "tmdb", "imdb", "anilist", "mal", "moviebox"
+// Valid ID systems: "tmdb", "imdb", "anilist", "mal"
 //
 // How priorities work:
 //   For a given media type + capability combination (e.g. movies/streaming), providers are sorted
@@ -64,7 +64,7 @@
 // Registering a new provider:
 //   1. Implement the provider as a module at the path given by "module" in this manifest.
 //      - Streaming providers must export "get<Name>Streams" (e.g. getCastleStreams).
-//      - Downloading providers must export "get<Name>Downloads" (e.g. getMovieboxDownloads).
+//      - Downloading providers must export "get<Name>Downloads" (e.g. getMoviesdriveDownloads).
 //      - Subtitle providers must export "get<Name>Subtitles" (e.g. getSubdlSubtitles).
 //      The registry dynamically imports the module and resolves these exports by name.
 //   2. Add one entry to this manifest with the correct name/module/capabilities/types/priorities.

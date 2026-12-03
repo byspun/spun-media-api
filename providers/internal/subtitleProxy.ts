@@ -26,6 +26,7 @@ export const SUBTITLE_TOKEN_TTL_SECONDS = 15 * 60;
 const MAX_ARCHIVE_BYTES = 5 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 20;
 const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
 
 // Upstream hosts we will fetch subtitle bytes from. SubDL serves archives from
 // its CDN; the allowlist keeps the endpoint from being used as an open fetcher.
@@ -174,17 +175,32 @@ function filterHeaders(headers: Record<string, string>): Record<string, string> 
 async function fetchArchive(url: string, headers: Record<string, string>): Promise<Uint8Array | null> {
   if (!isAllowedSubtitleUrl(url)) return null;
   try {
-    const response = await fetch(url, {
-      redirect: 'follow',
-      headers: {
-        Accept: 'text/vtt, text/plain, application/x-subrip, application/zip, */*',
-        'User-Agent': 'Mozilla/5.0 (compatible; SpunMediaSubtitleProxy/1.0)',
-        ...filterHeaders(headers),
-      },
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!response.ok) return null;
-    return await readLimited(response, MAX_ARCHIVE_BYTES);
+    // Manual redirect handling: `redirect: 'follow'` would let an allowed SubDL
+    // URL bounce to an arbitrary host, so every hop is re-checked against the
+    // allowlist and the chain is capped.
+    let currentUrl = url;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const response = await fetch(currentUrl, {
+        redirect: 'manual',
+        headers: {
+          Accept: 'text/vtt, text/plain, application/x-subrip, application/zip, */*',
+          'User-Agent': 'Mozilla/5.0 (compatible; SpunMediaSubtitleProxy/1.0)',
+          ...filterHeaders(headers),
+        },
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location) return null;
+        const next = new URL(location, currentUrl).toString();
+        if (!isAllowedSubtitleUrl(next)) return null;
+        currentUrl = next;
+        continue;
+      }
+      if (!response.ok) return null;
+      return await readLimited(response, MAX_ARCHIVE_BYTES);
+    }
+    return null; // redirect chain exceeded MAX_REDIRECTS
   } catch {
     return null;
   }

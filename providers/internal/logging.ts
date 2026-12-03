@@ -55,6 +55,7 @@ async function uploadLog(date: string): Promise<void> {
         'X-Log-Upload-Key': uploadKey,
       },
       body: JSON.stringify({ service, date, content }),
+      signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
       console.error(`[${new Date().toISOString()}] [providers] [logs] [WARN ] Archive upload failed with HTTP ${response.status}`);

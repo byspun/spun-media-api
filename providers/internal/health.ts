@@ -176,7 +176,7 @@ function isValidFixtureForProvider(fixture: TestFixture, entry: ManifestProvider
   // If provider has specific ID requirements, check if fixture provides them
   if (supportedIds.size > 0) {
     if (fixtureType === 'movies' || fixtureType === 'series') {
-      if (!supportedIds.has('tmdb') && !supportedIds.has('imdb') && !supportedIds.has('moviebox')) {
+      if (!supportedIds.has('tmdb') && !supportedIds.has('imdb')) {
         return false;
       }
     }

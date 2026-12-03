@@ -18,7 +18,7 @@ let cachedMainUrl: string | null = null;
 async function getMainUrl(): Promise<string> {
   if (cachedMainUrl) return cachedMainUrl;
   try {
-    const response = await fetch(DOMAINS_URL, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    const response = await fetch(DOMAINS_URL, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(15_000) });
     const data = await response.json() as { moviesdrive?: string };
     cachedMainUrl = data.moviesdrive || MAIN_URL;
     return cachedMainUrl;

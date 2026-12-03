@@ -13,8 +13,6 @@ const app = Fastify({ logger: false, trustProxy: true });
 
 const env = {
   internalsKey: process.env.INTERNALS_KEY ?? '',
-  movieboxBase: process.env.MOVIEBOX_API_BASE ?? 'https://moviebox.byspun.xyz',
-  movieboxSecret: process.env.MOVIEBOX_API_SECRET ?? '',
   daratechBase: process.env.DARATECH_API_BASE ?? 'https://apimovie.runflix.name.ng/v1',
   daratechKey: process.env.DARATECH_API_KEY ?? '',
   tmdbKey: process.env.TMDB_API_KEY ?? '',
@@ -33,7 +31,6 @@ const configChecks = [
   { label: 'TMDB Key', value: env.tmdbKey, required: true },
   { label: 'Internals Key', value: env.internalsKey, required: false },
   { label: 'Admin Key', value: env.adminKey, required: true },
-  { label: 'Moviebox Secret', value: env.movieboxSecret, required: false },
   { label: 'Daratech Key', value: env.daratechKey, required: false },
   { label: 'SubDL Key', value: env.subdlKey, required: false },
   { label: 'OpenSubtitles Key', value: env.opensubtitlesKey, required: false },
@@ -98,7 +95,7 @@ interface ScheduledProvider {
 
 const VALID_MANIFEST_TYPES: ManifestMediaType[] = ['movies', 'series', 'anime'];
 const VALID_CAPABILITIES = ['streaming', 'downloading', 'subtitle'];
-const VALID_ID_SYSTEMS = ['tmdb', 'imdb', 'anilist', 'mal', 'moviebox'];
+const VALID_ID_SYSTEMS = ['tmdb', 'imdb', 'anilist', 'mal'];
 
 function manifestTypeToCategory(value: ManifestMediaType): MediaType {
   if (value === 'movies') return 'movies';
@@ -435,15 +432,21 @@ export const providerTester: ProviderTester = {
 // Request coordination (contracts unchanged)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Mirrors the original per-request gating: which registered providers may run for this input. */
-/** Mirrors the original per-request gating: which registered providers may run for this input. */
+/**
+ * Which registered providers may run for this input, derived from the manifest's
+ * `supportedIds` rather than hardcoded ID checks. A provider with an empty
+ * `supportedIds` list is title/fuzzy-only and always eligible; otherwise the
+ * input must carry at least one ID system the provider declares.
+ */
 function eligibleForStream(provider: ScheduledProvider, value: any): boolean {
-  if (value.type === 'anime') return Number.isFinite(value.anilist_id);
-  const hasTmdb = Number.isFinite(value.tmdb_id);
-  const hasMoviebox = typeof value.moviebox_id === 'string' && value.moviebox_id.length > 0;
-  if (!hasTmdb && !hasMoviebox) return false;
-  if (provider.name === 'daratech') return true;
-  return hasTmdb;
+  if (value.type === 'anime') {
+    if (!provider.supportedIds.length) return true;
+    return (Number.isFinite(value.anilist_id) && provider.supportedIds.includes('anilist'))
+      || (Number.isFinite(value.mal_id) && provider.supportedIds.includes('mal'));
+  }
+  if (!provider.supportedIds.length) return true;
+  return (Number.isFinite(value.tmdb_id) && provider.supportedIds.includes('tmdb'))
+    || (typeof value.imdb_id === 'string' && value.imdb_id.length > 0 && provider.supportedIds.includes('imdb'));
 }
 
 async function streamPass(value: any): Promise<{ streams: RawStream[]; subtitles: RawSubtitle[] }> {
@@ -522,6 +525,10 @@ async function downloadPass(value: any): Promise<{ downloads: RawDownload[]; sub
   const attempted: string[] = [];
 
   for (const provider of ordered) {
+    if (!isHealthy(provider.name, category as ProviderCategory)) {
+      providerLogger.debug(provider.name, `Download provider suppressed by health tracker category=${category}`);
+      continue;
+    }
     const fn = await resolveProviderFn(provider, 'downloading');
     if (!fn) continue;
 
@@ -529,11 +536,14 @@ async function downloadPass(value: any): Promise<{ downloads: RawDownload[]; sub
     try {
       const result = (await fn(value, providerConfig(provider.name))) as RawDownload[];
       if (Array.isArray(result) && result.length) {
+        recordSuccess(provider.name, category as ProviderCategory);
         providerLogger.info(provider.name, `Provider returned downloadable files category=${value.type} count=${result.length}`);
         return { downloads: result, subtitles: [] };
       }
+      recordFailure(provider.name, category as ProviderCategory, 'no usable result');
       providerLogger.warn(provider.name, `Provider returned no downloadable files category=${value.type}`);
     } catch (error) {
+      recordFailure(provider.name, category as ProviderCategory, error);
       providerLogger.error(provider.name, `Provider download request failed category=${value.type}: ${safeProviderError(error)}`);
     }
   }
@@ -545,21 +555,31 @@ async function downloadPass(value: any): Promise<{ downloads: RawDownload[]; sub
 // season can't hammer the provider chain with hundreds of passes.
 const BULK_EPISODE_CAP = 60;
 
-// Bulk series download: no season/episode means "all episodes of one season"
-// (season 1 by default, or ?season=N). Providers fetch one episode per call, so
-// the layer enumerates episodes (count from TMDB) and merges the passes.
+/**
+ * Stamp the sub/dub audio label onto downloads from a single anime pass, so the
+ * merged sub+dub result stays distinguishable. A provider that already set its
+ * own audio label wins; otherwise the pass's language is applied.
+ */
+function tagDownloadAudio(downloads: RawDownload[], audio: 'sub' | 'dub'): RawDownload[] {
+  return downloads.map((item) => (item.audio ? item : { ...item, audio }));
+}
+
 async function downloadsFor(value: any, query: Record<string, string | undefined> = {}): Promise<{ downloads: RawDownload[]; subtitles: RawSubtitle[] }> {
   // Anime: honor the language filter (sub | dub | both), same as streams.
   if (value.type === 'anime') {
     const filter = audioFilter(value.language);
     if (filter !== 'both') {
-      return downloadPass({ ...value, dub: filter === 'dub' });
+      const pass = await downloadPass({ ...value, dub: filter === 'dub' });
+      return { downloads: tagDownloadAudio(pass.downloads, filter), subtitles: [] };
     }
     const [sub, dub] = await Promise.all([
       downloadPass({ ...value, dub: false }),
       downloadPass({ ...value, dub: true }),
     ]);
-    return { downloads: [...sub.downloads, ...dub.downloads], subtitles: [] };
+    return {
+      downloads: [...tagDownloadAudio(sub.downloads, 'sub'), ...tagDownloadAudio(dub.downloads, 'dub')],
+      subtitles: [],
+    };
   }
 
   // Bulk series download: no season/episode means "all episodes of one season"

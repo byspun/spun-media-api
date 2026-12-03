@@ -43,10 +43,10 @@ export function normalizeStreams(values: RawStream[], subtitles: RawSubtitle[]):
 
 /** Shape raw downloads into public DownloadResults. Subtitles are always [] for downloads. */
 export function normalizeDownloads(values: RawDownload[]): DownloadResult[] {
-  return uniqueBy(values.filter((item) => isSafeHttpUrl(item.url)), (item) => `${item.url}:${item.quality}:${item.filename ?? ''}`)
+  return uniqueBy(values.filter((item) => isSafeHttpUrl(item.url)), (item) => `${item.url}:${item.quality}:${item.audio ?? ''}:${item.filename ?? ''}`)
     .map((item) => ({
       url: item.url,
-      audio: 'Original',
+      audio: item.audio || 'Original',
       format: item.format,
       quality: normalizeQuality(item.quality),
       filename: item.filename,
