@@ -31,7 +31,7 @@ const env = {
 // ─── Config display (plain output, no timestamps/levels) ──────────────────────────
 const configChecks = [
   { label: 'TMDB Key', value: env.tmdbKey, required: true },
-  { label: 'Internals Key', value: env.internalsKey, required: true },
+  { label: 'Internals Key', value: env.internalsKey, required: false },
   { label: 'Admin Key', value: env.adminKey, required: true },
   { label: 'Moviebox Secret', value: env.movieboxSecret, required: false },
   { label: 'Daratech Key', value: env.daratechKey, required: false },
@@ -435,10 +435,6 @@ export const providerTester: ProviderTester = {
 // Request coordination (contracts unchanged)
 // ─────────────────────────────────────────────────────────────────────────────
 
-function auth(request: any): boolean {
-  return Boolean(env.internalsKey) && request.headers['x-internals-key'] === env.internalsKey;
-}
-
 /** Mirrors the original per-request gating: which registered providers may run for this input. */
 /** Mirrors the original per-request gating: which registered providers may run for this input. */
 function eligibleForStream(provider: ScheduledProvider, value: any): boolean {
@@ -676,14 +672,9 @@ app.addHook('onRequest', async (request, reply) => {
     }
     return;
   }
-  if (!auth(request)) {
-    return reply.code(401).send({
-      code: 'UNAUTHORIZED',
-      error: 'Authentication required',
-      description: 'The provider gateway request was not authenticated.',
-      action: 'Retry through the Spün gateway.',
-    });
-  }
+  // Gateway auth removed: stream/download/subtitles endpoints are public.
+  // Admin (`/admin/*`) and the subtitle capability token (`/subtitles/p`) above
+  // remain the only gated surfaces.
 });
 
 app.addHook('onResponse', async (request, reply) => {
