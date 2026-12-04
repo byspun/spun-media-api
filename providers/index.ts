@@ -9,6 +9,7 @@ import { readManifestEntries, checkProviderIdsFreshness, type ManifestProviderEn
 import { providerLogger, startProviderLogArchiver, flushProviderLogs } from './internal/logging.js';
 import { createSubtitleProxyUrl, serveSubtitleToken } from './internal/subtitleProxy.js';
 import { isProviderEligible } from './internal/eligibility.js';
+import { filterByLanguage } from './internal/subtitleFilter.js';
 
 const app = Fastify({ logger: false, trustProxy: true });
 
@@ -722,6 +723,10 @@ app.get('/health', async () => {
 // routes resolve title/year internally (internal/resolver.ts) so the caller
 // supplies only an ID; search routes take title/year directly. The `search`
 // segment is positional with :idSystem and is disambiguated in the handler.
+//
+// `?language=` is an audio preference (sub | dub) for streams/downloads, and a
+// subtitle language filter (e.g. en, ja, pt) for /subtitles — see
+// filterSubtitlesByLanguage().
 // ─────────────────────────────────────────────────────────────────────────────
 
 const VALID_PATH_TYPES = ['movies', 'series', 'anime'] as const;
@@ -852,7 +857,8 @@ async function dispatchSubtitles(value: ProviderInput, meta: ResponseMeta, reply
   // SubDL archives are sealed into playable /subtitles/p urls; other providers
   // already return direct file urls and pass through.
   const sealed = await sealSubdlUrls(raw, publicOrigin(request));
-  const results = normalizeSubtitles(sealed);
+  const normalized = normalizeSubtitles(sealed);
+  const results = filterByLanguage(normalized, request.query?.language);
   return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'subtitles', results));
 }
 
