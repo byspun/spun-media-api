@@ -107,7 +107,6 @@ export interface StreamResult {
   format: StreamFormat;
   quality: StreamQuality;
   headers: Record<string, string>;
-  subtitles: SubtitleResult[];
 }
 
 export interface DownloadResult {
@@ -120,12 +119,12 @@ export interface DownloadResult {
   season?: number;
   episode?: number;
   headers: Record<string, string>;
-  subtitles: SubtitleResult[];
 }
 
 // One universal response envelope for every provider route. `media` selects
 // which result shape `results` holds. `id`/`idSystem` echo the request (search
-// routes echo the resolved id the layer landed on).
+// routes echo the resolved id the layer landed on). `subtitles` is media-level
+// metadata carried last, after `results` — never nested inside a stream.
 export interface UniversalResponse {
   title: string;
   type: ProviderCategory;
@@ -133,4 +132,5 @@ export interface UniversalResponse {
   idSystem: IdSystem;
   media: MediaKind;
   results: StreamResult[] | DownloadResult[] | SubtitleResult[];
+  subtitles?: SubtitleResult[];
 }

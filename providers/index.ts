@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import 'dotenv/config';
-import { normalizeDownloads, normalizeStreams, normalizeSubtitles, attachedSubtitles } from './internal/normalizer.js';
+import { normalizeDownloads, normalizeStreams, normalizeSubtitles, attachedSubtitles, limitStreamsPerQuality } from './internal/normalizer.js';
 import { recordFailure, recordSuccess, isHealthy, getHealthRecords, hydrateHealthRecords, healthMonitor } from './internal/health.js';
 import type { MediaKind, ProviderCategory, ProviderHealthRecord, ProviderId, ProviderInput, RawDownload, RawStream, RawSubtitle, UniversalResponse } from './internal/types.js';
 import { resolveTitle, type ResolvedTitle, type IdSystem } from './internal/resolver.js';
@@ -540,7 +540,9 @@ async function downloadPass(value: any): Promise<{ downloads: RawDownload[]; sub
       if (Array.isArray(result) && result.length) {
         recordSuccess(provider.name, category as ProviderCategory);
         providerLogger.info(provider.name, `Provider returned downloadable files category=${value.type} count=${result.length}`);
-        return { downloads: result, subtitles: [] };
+        // Subtitles are media-level: capture whatever the winning provider
+        // attached and lift it to the envelope, never nested per download.
+        return { downloads: result, subtitles: attachedSubtitles(result) };
       }
       recordFailure(provider.name, category as ProviderCategory, 'no usable result');
       providerLogger.warn(provider.name, `Provider returned no downloadable files category=${value.type}`);
@@ -572,7 +574,7 @@ async function downloadsFor(value: any, query: Record<string, string | undefined
     const filter = audioFilter(value.language);
     if (filter !== 'both') {
       const pass = await downloadPass({ ...value, dub: filter === 'dub' });
-      return { downloads: tagDownloadAudio(pass.downloads, filter), subtitles: [] };
+      return { downloads: tagDownloadAudio(pass.downloads, filter), subtitles: pass.subtitles };
     }
     const [sub, dub] = await Promise.all([
       downloadPass({ ...value, dub: false }),
@@ -580,7 +582,7 @@ async function downloadsFor(value: any, query: Record<string, string | undefined
     ]);
     return {
       downloads: [...tagDownloadAudio(sub.downloads, 'sub'), ...tagDownloadAudio(dub.downloads, 'dub')],
-      subtitles: [],
+      subtitles: [...sub.subtitles, ...dub.subtitles],
     };
   }
 
@@ -602,12 +604,14 @@ async function downloadsFor(value: any, query: Record<string, string | undefined
   providerLogger.info('bulk', `Bulk download tmdb=${value.tmdb_id} season=${season} episodes=1..${episodes} (cap=${BULK_EPISODE_CAP})`);
 
   const collected: RawDownload[] = [];
+  const collectedSubtitles: RawSubtitle[] = [];
   // Sequential to stay gentle on providers; each pass is its own fallback chain.
   for (let episode = 1; episode <= episodes; episode++) {
     const pass = await downloadPass({ ...value, season, episode });
     collected.push(...pass.downloads);
+    collectedSubtitles.push(...pass.subtitles);
   }
-  return { downloads: collected, subtitles: [] };
+  return { downloads: collected, subtitles: collectedSubtitles };
 }
 
 // ── Subtitles: standalone provider chain ──
@@ -818,8 +822,19 @@ interface ResponseMeta {
   idSystem: IdSystem;
 }
 
-function envelope(title: string, type: ProviderCategory, meta: ResponseMeta, media: MediaKind, results: UniversalResponse['results']): UniversalResponse {
-  return { title, type, id: meta.id, idSystem: meta.idSystem, media, results };
+function envelope(title: string, type: ProviderCategory, meta: ResponseMeta, media: MediaKind, results: UniversalResponse['results'], subtitles?: UniversalResponse['subtitles']): UniversalResponse {
+  // Field order is the contract: media information, then results, then the
+  // media-level subtitles last. `subtitles` is omitted entirely when empty so
+  // non-stream responses keep their exact shape.
+  return {
+    title,
+    type,
+    id: meta.id,
+    idSystem: meta.idSystem,
+    media,
+    results,
+    ...(subtitles && subtitles.length ? { subtitles } : {}),
+  };
 }
 
 async function dispatchStream(value: ProviderInput, meta: ResponseMeta, reply: any, _request: any): Promise<Response> {
@@ -832,8 +847,11 @@ async function dispatchStream(value: ProviderInput, meta: ResponseMeta, reply: a
       action: 'Try again later or select another title.',
     });
   }
-  const results = normalizeStreams(result.streams, result.subtitles);
-  return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'streams', results));
+  const results = normalizeStreams(limitStreamsPerQuality(result.streams));
+  // Subtitles are media-level: taken from whatever the winning provider attached
+  // and returned once at the top level, never nested inside a stream result.
+  const subtitles = normalizeSubtitles(result.subtitles);
+  return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'streams', results, subtitles));
 }
 
 async function dispatchDownload(value: ProviderInput, meta: ResponseMeta, reply: any, request: any): Promise<Response> {
@@ -849,7 +867,10 @@ async function dispatchDownload(value: ProviderInput, meta: ResponseMeta, reply:
   }
   // Drop the 0:0 "ungrouped" sentinel; real episodes carry season/episode.
   const results = normalizeDownloads(groupDownloads(result.downloads));
-  return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'downloads', results));
+  // Subtitles are media-level (same as streams): normalised through the shared
+  // pipeline and returned once at the top level, never nested per download.
+  const subtitles = normalizeSubtitles(result.subtitles);
+  return reply.send(envelope(value.title, value.type as ProviderCategory, meta, 'downloads', results, subtitles));
 }
 
 async function dispatchSubtitles(value: ProviderInput, meta: ResponseMeta, reply: any, request: any): Promise<Response> {
