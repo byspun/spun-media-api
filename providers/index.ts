@@ -10,6 +10,7 @@ import { providerLogger, startProviderLogArchiver, flushProviderLogs } from './i
 import { createSubtitleProxyUrl, serveSubtitleToken } from './internal/subtitleProxy.js';
 import { isProviderEligible } from './internal/eligibility.js';
 import { filterByLanguage } from './internal/subtitleFilter.js';
+import { requestOrigin } from './internal/requestOrigin.js';
 
 const app = Fastify({ logger: false, trustProxy: true });
 
@@ -26,12 +27,6 @@ const env = {
   // tokens. Falls back to the internals key so one service can issue/serve its
   // own links without extra config.
   subtitleTokenSecret: process.env.SUBTITLE_PROXY_TOKEN_SECRET ?? process.env.INTERNALS_KEY ?? '',
-  // Public base URL used to build browser-facing links (e.g. sealed subtitle
-  // proxy urls). Derived from the request would trust the incoming Host header,
-  // which is attacker-controllable; a configured value is authoritative. Falls
-  // back to the Spün media host, and finally to the request origin only when
-  // nothing is configured (see publicOrigin()).
-  publicBaseUrl: process.env.PUBLIC_BASE_URL ?? 'https://media.byspun.xyz',
 };
 
 // ─── Config display (plain output, no timestamps/levels) ──────────────────────────
@@ -44,7 +39,6 @@ const configChecks = [
   { label: 'OpenSubtitles Key', value: env.opensubtitlesKey, required: false },
   { label: 'Jimaku Key', value: env.jimakuKey, required: false },
   { label: 'Subtitle Token Secret', value: env.subtitleTokenSecret, required: false },
-  { label: 'Public Base URL', value: env.publicBaseUrl, required: false },
 ];
 
 let hasMissingRequired = false;
@@ -884,21 +878,12 @@ async function dispatchSubtitles(value: ProviderInput, meta: ResponseMeta, reply
 }
 
 /**
- * Origin for browser-facing links. Prefers the configured PUBLIC_BASE_URL so a
- * spoofed Host header can't poison generated urls; only falls back to the
- * request origin when no valid configuration exists.
+ * Origin for browser-facing links, derived from the live request (see
+ * internal/requestOrigin.ts). The local `publicOrigin` name is kept as a thin
+ * alias so call sites read naturally.
  */
 function publicOrigin(request: any): string {
-  const configured = env.publicBaseUrl;
-  if (configured) {
-    try {
-      const url = new URL(configured);
-      if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin;
-    } catch {
-      // fall through to request origin
-    }
-  }
-  return `${request.protocol}://${request.headers.host}`;
+  return requestOrigin(request);
 }
 
 /**
