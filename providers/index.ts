@@ -11,6 +11,7 @@ import { createSubtitleProxyUrl, serveSubtitleToken } from './internal/subtitleP
 import { isProviderEligible } from './internal/eligibility.js';
 import { filterByLanguage } from './internal/subtitleFilter.js';
 import { requestOrigin } from './internal/requestOrigin.js';
+import { buildApiReference } from './internal/apiReference.js';
 
 const app = Fastify({ logger: false, trustProxy: true });
 
@@ -706,6 +707,11 @@ app.addHook('onResponse', async (request, reply) => {
 app.get('/health', async () => {
   return healthMonitor.getHealthSummary();
 });
+
+// Self-contained reference for the public API, built once from static data.
+// Informational only: resolving it never touches a provider or the network.
+const apiReference = buildApiReference();
+app.get('/', async () => apiReference);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // REST endpoints
