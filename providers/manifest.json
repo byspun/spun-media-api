@@ -159,11 +159,11 @@
     {
       "name": "vidnest",
       "module": "./vidnest.ts",
-      "enabled": true,
+      "enabled": false,
       "type": ["movies", "series"],
       "capabilities": ["streaming"],
       "supportedIds": ["tmdb"],
-      "priority_stream": 1
+      "priority_stream": 3
     },
     {
       "name": "castle",
@@ -181,12 +181,12 @@
       "type": ["movies", "series"],
       "capabilities": ["streaming"],
       "supportedIds": ["tmdb"],
-      "priority_stream": 3
+      "priority_stream": 1
     },
     {
       "name": "daratech",
       "module": "./daratech.ts",
-      "enabled": true,
+      "enabled": false,
       "type": ["movies", "series"],
       "capabilities": ["streaming", "downloading"],
       "supportedIds": [],
