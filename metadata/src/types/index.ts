@@ -148,11 +148,15 @@ export interface RelatedResponse {
 
 // ─── Stream response ──────────────────────────────────────────────────────────
 
+// Mirrors the providers layer's subtitle results. URLs are already playable
+// (the providers layer seals its own SubDL capability links); headers are
+// passed through for the client, never consumed by a metadata proxy.
 export interface SubtitleTrack {
   url:           string;
   language:      string;
   language_code: string;
   format:        'vtt' | 'srt';
+  headers?:      Record<string, string>;
 }
 
 export interface StreamEntry {

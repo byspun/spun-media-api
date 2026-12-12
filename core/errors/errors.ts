@@ -29,10 +29,6 @@ export type SpunErrorCode =
   | 'SOURCE_RESPONSE_INVALID'
   | 'SOURCE_TIMEOUT'
   | 'SOURCE_ACCESS_DENIED'
-  | 'PROXY_TOKEN_INVALID'
-  | 'PROXY_TOKEN_EXPIRED'
-  | 'PROXY_UPSTREAM_UNAVAILABLE'
-  | 'PROXY_FORMAT_UNSUPPORTED'
   | 'DOWNLOAD_LINK_INVALID'
   | 'MAPPING_NOT_FOUND'
   | 'MAPPING_AMBIGUOUS'
@@ -43,10 +39,6 @@ export type SpunErrorCode =
   | 'RATE_LIMIT'
   | 'MAINTENANCE'
   | 'METHOD_NOT_ALLOWED'
-  | 'SUBTITLE_UNAVAILABLE'
-  | 'SUBTITLE_ARCHIVE_INVALID'
-  | 'SUBTITLE_TRACK_NOT_FOUND'
-  | 'SUBTITLE_CONVERSION_FAILED'
   | 'RESOLVE_NAMESPACE_UNSUPPORTED'
   | 'RESOLVE_IDENTIFIER_REQUIRED'
   | 'RESOLVE_IDENTIFIER_INVALID'
@@ -214,26 +206,6 @@ export const ERROR_REGISTRY: Record<SpunErrorCode, Omit<SpunErrorDetail, 'code'>
     description: 'A content source rejected the request needed to prepare this result.',
     action:      'Try again later or select another title.'
   },
-  PROXY_TOKEN_INVALID: {
-    error:       'Invalid media reference',
-    description: 'The media capability reference is invalid or was issued for another media type.',
-    action:      'Request a fresh media URL from Spün.'
-  },
-  PROXY_TOKEN_EXPIRED: {
-    error:       'Media reference expired',
-    description: 'The media capability reference has expired.',
-    action:      'Request a fresh media URL from Spün.'
-  },
-  PROXY_UPSTREAM_UNAVAILABLE: {
-    error:       'Media source unavailable',
-    description: 'The approved media source could not be reached.',
-    action:      'Try again later or choose another source.'
-  },
-  PROXY_FORMAT_UNSUPPORTED: {
-    error:       'Media format unsupported',
-    description: 'The requested proxy cannot handle this media format.',
-    action:      'Use the media URL returned for the supported format.'
-  },
   DOWNLOAD_LINK_INVALID: {
     error:       'Download link unavailable',
     description: 'The returned download resource did not pass validation.',
@@ -283,26 +255,6 @@ export const ERROR_REGISTRY: Record<SpunErrorCode, Omit<SpunErrorDetail, 'code'>
     error:       'Method not allowed',
     description: 'You tried to use an invalid HTTP method for this endpoint.',
     action:      'Check the API documentation for the supported HTTP methods.'
-  },
-  SUBTITLE_UNAVAILABLE: {
-    error:       'Subtitle track unavailable',
-    description: 'We could not retrieve the subtitle archive from the source.',
-    action:      'This is usually a temporary connection issue. Please try again in a moment.'
-  },
-  SUBTITLE_ARCHIVE_INVALID: {
-    error:       'Invalid subtitle archive',
-    description: 'The retrieved subtitle archive is corrupt or uses an unsupported format.',
-    action:      'Our automated systems have been notified. Please try a different subtitle track.'
-  },
-  SUBTITLE_TRACK_NOT_FOUND: {
-    error:       'Subtitle track not found',
-    description: 'The archive was retrieved, but it does not contain a usable subtitle file for the requested language.',
-    action:      'Try selecting a different subtitle track or language.'
-  },
-  SUBTITLE_CONVERSION_FAILED: {
-    error:       'Subtitle preparation failed',
-    description: 'We found the subtitle track but could not convert it to a format playable in your browser.',
-    action:      'This is a technical issue with the source file. Please try a different track.'
   },
   RESOLVE_NAMESPACE_UNSUPPORTED: {
     error:       'Identifier type not supported',

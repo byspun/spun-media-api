@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import type { Env } from '../types/env.js';
 import { getBySpunId, linkMovieboxId } from '../identity/resolver.js';
 import { errorResponse } from '../normalizer.js';
-import { resolveSubtitleTracks } from '../subtitles.js';
+import { toTmdbMediaType } from '../internal/mediaType.js';
 import type { MediaTitleRow } from '../types/index.js';
 
 const download = new Hono<{ Bindings: Env }>();
@@ -14,8 +14,8 @@ type DownloadRequestOptions = {
   language?: string;
 };
 
-function qs(row: MediaTitleRow, type: string, extra: DownloadRequestOptions): URLSearchParams {
-  const params = new URLSearchParams({ spun_id: row.spun_id, type, title: row.title });
+function qs(row: MediaTitleRow, wire: 'movie' | 'tv' | 'anime', extra: DownloadRequestOptions): URLSearchParams {
+  const params = new URLSearchParams({ spun_id: row.spun_id, type: wire, title: row.title });
   for (const [key, value] of Object.entries(extra)) if (value) params.set(key, value);
   if (row.year != null) params.set('year', String(row.year));
   if (row.tmdb_id != null) params.set('tmdb_id', String(row.tmdb_id));
@@ -23,12 +23,6 @@ function qs(row: MediaTitleRow, type: string, extra: DownloadRequestOptions): UR
   if (row.mal_id != null) params.set('mal_id', String(row.mal_id));
   if (row.moviebox_id != null) params.set('moviebox_id', String(row.moviebox_id));
   return params;
-}
-
-function positiveInteger(value: string | undefined): number | undefined {
-  if (!value || !/^\d+$/.test(value)) return undefined;
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 function mapDownloadItem(item: any) {
@@ -40,26 +34,6 @@ function mapDownloadItem(item: any) {
     filename: item.filename ?? null,
     size: item.size ?? null,
   };
-}
-
-async function downloadableSubtitles(
-  c: any,
-  row: MediaTitleRow,
-  options: DownloadRequestOptions,
-): Promise<unknown[]> {
-  const season = positiveInteger(options.season);
-  const episode = positiveInteger(options.episode);
-  try {
-    return await resolveSubtitleTracks(c.env, row, {
-      season,
-      episode,
-      language: options.language,
-      disposition: 'attachment',
-    }, new URL(c.req.url).origin);
-  } catch {
-    // Download links remain usable if the subtitle catalogue is temporarily unavailable.
-    return [];
-  }
 }
 
 async function handle(
@@ -74,7 +48,8 @@ async function handle(
   if (!c.env.RENDER_BACKEND_URL) return errorResponse('SERVICE_OFFLINE', 'Download service is not configured yet.', 503);
 
   try {
-    const response = await fetch(`${c.env.RENDER_BACKEND_URL.replace(/\/$/, '')}/download?${qs(row, type, options)}`, {
+    const wire = type === 'anime' ? 'anime' : toTmdbMediaType(row.content_type);
+    const response = await fetch(`${c.env.RENDER_BACKEND_URL.replace(/\/$/, '')}/download?${qs(row, wire, options)}`, {
       headers: { 'X-Internals-Key': c.env.INTERNALS_KEY ?? '', Accept: 'application/json' },
       signal: AbortSignal.timeout(28_000),
     });
@@ -101,13 +76,14 @@ async function handle(
         : mapDownloadItem(item))
       : [];
 
-    const subtitles = await downloadableSubtitles(c, row, options);
+    // Subtitles are media-level and resolved by the providers layer; forward
+    // them untouched rather than re-resolving through a local catalogue.
     return new Response(JSON.stringify({
       spun_id: row.spun_id,
       title: row.title,
       type,
       downloads,
-      subtitles,
+      subtitles: Array.isArray(raw.subtitles) ? raw.subtitles : [],
     }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },

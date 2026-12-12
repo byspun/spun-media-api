@@ -36,16 +36,6 @@ export interface Env {
   // Dedicated service key for automated Render log uploads
   LOG_UPLOAD_KEY?: string;
 
-  // Subtitle catalog API
-  SUBDL_API_KEY: string;
-
-  // Encrypts opaque, expiring subtitle proxy references.
-  // Set with: wrangler secret put SUBTITLE_PROXY_TOKEN_SECRET
-  SUBTITLE_PROXY_TOKEN_SECRET: string;
-
-  // Encrypts opaque, expiring HLS stream proxy references.
-  STREAM_PROXY_TOKEN_SECRET: string;
-
   // TasteDive similar content API
   TASTEDIVE_API_KEY: string;
 

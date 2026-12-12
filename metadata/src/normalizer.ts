@@ -464,7 +464,6 @@ export function errorResponse(
   let mappedCode = code;
   if (code === 'NOT_FOUND')          mappedCode = 'INVALID_ID';
   if (code === 'UPSTREAM_ERROR')     mappedCode = 'SERVICE_OFFLINE';
-  if (code === 'SUBDL_ERROR')        mappedCode = 'SERVICE_OFFLINE';
   if (code === 'BACKEND_ERROR')      mappedCode = 'SERVICE_OFFLINE';
   if (code === 'FETCH_ERROR')        mappedCode = 'SERVICE_OFFLINE';
   if (code === 'INVALID_TYPE')       mappedCode = 'INVALID_ID';
@@ -475,11 +474,6 @@ export function errorResponse(
   if (code === 'MISSING_URL')        mappedCode = 'BAD_REQUEST';
   if (code === 'FORBIDDEN_HOST')     mappedCode = 'FORBIDDEN';
   if (code === 'MISSING_EXTERNAL_ID') mappedCode = 'INTERNAL_ERROR';
-  if (code === 'SUBDL_ERROR')         mappedCode = 'SERVICE_OFFLINE';
-  if (code === 'SUBTITLE_UNAVAILABLE') mappedCode = 'SUBTITLE_UNAVAILABLE';
-  if (code === 'SUBTITLE_ARCHIVE_INVALID') mappedCode = 'SUBTITLE_ARCHIVE_INVALID';
-  if (code === 'SUBTITLE_TRACK_NOT_FOUND') mappedCode = 'SUBTITLE_TRACK_NOT_FOUND';
-  if (code === 'SUBTITLE_CONVERSION_FAILED') mappedCode = 'SUBTITLE_CONVERSION_FAILED';
   if (code.startsWith('RESOLVE_')) mappedCode = code;
 
   const detail = getError(mappedCode);
