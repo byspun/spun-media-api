@@ -17,6 +17,7 @@ import { searchAnilist, isAnimeOnAnilist, anilistTitle } from '../meta/anilist.j
 import { batchResolveFromTmdb, batchResolveFromAnilist, resolveFromMoviebox } from '../identity/resolver.js';
 import { tmdbResultToItem, anilistToItem, jsonResponse, errorResponse } from '../normalizer.js';
 import { searchMoviebox as searchMovieboxMetadata } from '../meta/moviebox.js';
+import { toTmdbMediaType } from '../internal/mediaType.js';
 
 const search = new Hono<{ Bindings: Env }>();
 
@@ -42,7 +43,7 @@ async function searchMoviebox(env: Env, keyword: string): Promise<MovieBoxSearch
   return searchMovieboxMetadata(env, keyword) as Promise<MovieBoxSearchItem[]>;
 }
 
-async function batchMovieboxItems(env: Env, items: MovieBoxSearchItem[], type: 'movie' | 'tv', canonicalTitles: Set<string>): Promise<ContentItem[]> {
+async function batchMovieboxItems(env: Env, items: MovieBoxSearchItem[], type: ContentType, canonicalTitles: Set<string>): Promise<ContentItem[]> {
   const rows = await Promise.all(items.slice(0, 20).map(async (item) => {
     const movieboxId = String(item.subjectId ?? '').trim();
     if (!/^\d+$/.test(movieboxId) || !item.title) return null;
@@ -110,10 +111,10 @@ async function batchTmdbItems(
   const valid = raw.filter((item) => item.media_type === 'movie' || item.media_type === 'tv');
   if (!valid.length) return [];
 
-  const byType = (type: 'movie' | 'tv') => valid.filter((item) => item.media_type === type);
+  const byType = (type: ContentType) => valid.filter((item) => item.media_type === toTmdbMediaType(type));
   const resolveType = async (
     items: typeof valid,
-    type: 'movie' | 'tv',
+    type: ContentType,
   ): Promise<Map<string, string>> => {
     if (!items.length) return new Map();
     const rows = await batchResolveFromTmdb(
@@ -138,13 +139,13 @@ async function batchTmdbItems(
   };
 
   const [movieIds, tvIds] = await Promise.all([
-    resolveType(byType('movie'), 'movie'),
-    resolveType(byType('tv'), 'tv'),
+    resolveType(byType('movies'), 'movies'),
+    resolveType(byType('series'), 'series'),
   ]);
 
   return valid.map((item) => {
-    const type = item.media_type as 'movie' | 'tv';
-    const spunId = (type === 'movie' ? movieIds : tvIds).get(`${type}:${item.id}`)
+    const type = item.media_type === 'movie' ? 'movies' as const : 'series' as const;
+    const spunId = (type === 'movies' ? movieIds : tvIds).get(`${type}:${item.id}`)
       || `pending-${item.id}`;
     return tmdbResultToItem(item, spunId, type);
   });
@@ -207,7 +208,7 @@ search.get('/', async (c) => {
     totalPages   = hasNextPage ? page + 1 : page;
     totalResults = items.length;
 
-  } else if (normalizedType === 'movie') {
+  } else if (normalizedType === 'movies') {
     const [tmdb, moviebox] = await Promise.all([
       searchTmdb(c.env, q, page),
       searchMoviebox(c.env, q),
@@ -215,13 +216,13 @@ search.get('/', async (c) => {
     const movieOnly = tmdb.results.filter((r) => r.media_type === 'movie');
     const tmdbItems = await batchTmdbItems(c.env, movieOnly as any);
     const canonicalTitles = new Set(tmdbItems.map((item) => normalizedSearchTitle(item.title)));
-    const movieboxItems = await batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 1 || item.type === 'movie'), 'movie', canonicalTitles);
+    const movieboxItems = await batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 1 || item.type === 'movie'), 'movies', canonicalTitles);
     results = [...tmdbItems, ...movieboxItems];
 
     totalPages = tmdb.total_pages;
     totalResults = tmdb.total_results + movieboxItems.length;
 
-  } else if (normalizedType === 'tv') {
+  } else if (normalizedType === 'series') {
     const [tmdb, moviebox] = await Promise.all([
       searchTmdb(c.env, q, page),
       searchMoviebox(c.env, q),
@@ -229,7 +230,7 @@ search.get('/', async (c) => {
     const tvOnly = tmdb.results.filter((r) => r.media_type === 'tv');
     const tmdbItems = await batchTmdbItems(c.env, tvOnly as any);
     const canonicalTitles = new Set(tmdbItems.map((item) => normalizedSearchTitle(item.title)));
-    const movieboxItems = await batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 2 || item.type === 'tv'), 'tv', canonicalTitles);
+    const movieboxItems = await batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 2 || item.type === 'tv'), 'series', canonicalTitles);
     results = [...tmdbItems, ...movieboxItems];
 
     totalPages = tmdb.total_pages;
@@ -256,8 +257,8 @@ search.get('/', async (c) => {
       ...animeItems.map((item) => normalizedSearchTitle(item.title)),
     ]);
     const [movieboxMovies, movieboxTv] = await Promise.all([
-      batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 1 || item.type === 'movie'), 'movie', canonicalTitles),
-      batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 2 || item.type === 'tv'), 'tv', canonicalTitles),
+      batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 1 || item.type === 'movie'), 'movies', canonicalTitles),
+      batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 2 || item.type === 'tv'), 'series', canonicalTitles),
     ]);
 
     // Interleave: canonical TMDB/AniList results first, then permitted MovieBox variants.
@@ -319,14 +320,14 @@ search.get('/suggestions', async (c) => {
   return jsonResponse(payload);
 });
 
-// ─── GET /search/movie ────────────────────────────────────────────────────────
+// ─── GET /search/movies ────────────────────────────────────────────────────────
 
-search.get('/movie', async (c) => {
+search.get('/movies', async (c) => {
   const q    = c.req.query('q')?.trim();
   const page = parseInt(c.req.query('page') ?? '1');
   if (!q || q.length < 2) return errorResponse('MISSING_QUERY', 'Query must be at least 2 characters.', 400);
 
-  const cacheKey = CacheKeys.search(q, 'movie', page);
+  const cacheKey = CacheKeys.search(q, 'movies', page);
   const cached   = await kvGet(c.env, cacheKey);
   if (cached) return jsonResponse(cached);
 
@@ -334,7 +335,7 @@ search.get('/movie', async (c) => {
   const movieOnly = tmdb.results.filter((r) => r.media_type === 'movie');
   const tmdbItems = await batchTmdbItems(c.env, movieOnly as any);
   const canonicalTitles = new Set(tmdbItems.map((item) => normalizedSearchTitle(item.title)));
-  const movieboxItems = await batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 1 || item.type === 'movie'), 'movie', canonicalTitles);
+  const movieboxItems = await batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 1 || item.type === 'movie'), 'movies', canonicalTitles);
   const results = [...tmdbItems, ...movieboxItems];
 
   const payload = { page, total_pages: tmdb.total_pages, total_results: tmdb.total_results + movieboxItems.length, results };
@@ -342,14 +343,14 @@ search.get('/movie', async (c) => {
   return jsonResponse(payload);
 });
 
-// ─── GET /search/tv ───────────────────────────────────────────────────────────
+// ─── GET /search/series ──────────────────────────────────────────────────────────
 
-search.get('/tv', async (c) => {
+search.get('/series', async (c) => {
   const q    = c.req.query('q')?.trim();
   const page = parseInt(c.req.query('page') ?? '1');
   if (!q || q.length < 2) return errorResponse('MISSING_QUERY', 'Query must be at least 2 characters.', 400);
 
-  const cacheKey = CacheKeys.search(q, 'tv', page);
+  const cacheKey = CacheKeys.search(q, 'series', page);
   const cached   = await kvGet(c.env, cacheKey);
   if (cached) return jsonResponse(cached);
 
@@ -357,7 +358,7 @@ search.get('/tv', async (c) => {
   const tvOnly = tmdb.results.filter((r) => r.media_type === 'tv');
   const tmdbItems = await batchTmdbItems(c.env, tvOnly as any);
   const canonicalTitles = new Set(tmdbItems.map((item) => normalizedSearchTitle(item.title)));
-  const movieboxItems = await batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 2 || item.type === 'tv'), 'tv', canonicalTitles);
+  const movieboxItems = await batchMovieboxItems(c.env, moviebox.filter((item) => item.subjectType === 2 || item.type === 'tv'), 'series', canonicalTitles);
   const results = [...tmdbItems, ...movieboxItems];
 
   const payload = { page, total_pages: tmdb.total_pages, total_results: tmdb.total_results + movieboxItems.length, results };

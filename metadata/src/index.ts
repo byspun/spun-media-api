@@ -9,8 +9,8 @@ import { errorResponse } from './normalizer.js';
 import { metadataLogger } from './logger.js';
 import {
   buildAndCacheGeneralHome,
-  buildAndCacheMovieHome,
-  buildAndCacheTvHome,
+  buildAndCacheMoviesHome,
+  buildAndCacheSeriesHome,
   buildAndCacheAnimeHome,
 } from './cron/home.js';
 
@@ -145,10 +145,10 @@ export default {
         ctx.waitUntil(buildAndCacheGeneralHome(env));
         break;
       case '15 * * * *':
-        ctx.waitUntil(buildAndCacheMovieHome(env));
+        ctx.waitUntil(buildAndCacheMoviesHome(env));
         break;
       case '30 * * * *':
-        ctx.waitUntil(buildAndCacheTvHome(env));
+        ctx.waitUntil(buildAndCacheSeriesHome(env));
         break;
       case '45 * * * *':
         ctx.waitUntil(buildAndCacheAnimeHome(env));

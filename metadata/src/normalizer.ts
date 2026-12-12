@@ -54,8 +54,8 @@ for (const g of GENRES) {
   for (const al of g.anilist_genres      ?? []) ANILIST_GENRE_MAP[al.toLowerCase()] = g.id;
 }
 
-export function mapTmdbGenres(ids: number[], mediaType: 'movie' | 'tv'): string[] {
-  const map = mediaType === 'movie' ? TMDB_MOVIE_GENRE_MAP : TMDB_TV_GENRE_MAP;
+export function mapTmdbGenres(ids: number[], wire: 'movie' | 'tv'): string[] {
+  const map = wire === 'movie' ? TMDB_MOVIE_GENRE_MAP : TMDB_TV_GENRE_MAP;
   return [...new Set(ids.map((id) => map[id]).filter((g): g is string => Boolean(g)))];
 }
 
@@ -80,7 +80,7 @@ function extractTrailers(
 
 // ─── Movie → InfoResponse ─────────────────────────────────────────────────────
 
-export function normalizeMovieInfo(
+export function normalizeMoviesInfo(
   spunId: string,
   movie:  TmdbMovieDetail
 ): InfoResponse {
@@ -106,7 +106,7 @@ export function normalizeMovieInfo(
 
   return {
     spun_id:  spunId,
-    type:     'movie',
+    type:     'movies',
     title:    movie.title,
     year:     extractYear(movie.release_date),
     rating:   movie.vote_average
@@ -132,7 +132,7 @@ export function normalizeMovieInfo(
 
 // ─── TV → InfoResponse ────────────────────────────────────────────────────────
 
-export function normalizeTvInfo(
+export function normalizeSeriesInfo(
   spunId: string,
   tv:     TmdbTvDetail
 ): InfoResponse {
@@ -169,7 +169,7 @@ export function normalizeTvInfo(
 
   return {
     spun_id:  spunId,
-    type:     'tv',
+    type:     'series',
     title:    tv.name,
     year:     extractYear(tv.first_air_date),
     rating:   tv.vote_average
@@ -306,7 +306,7 @@ export function normalizeKitsuInfo(
 export function normalizeMovieboxInfo(
   spunId: string,
   item: MovieBoxInfo,
-  type: 'movie' | 'tv' | 'anime',
+  type: ContentType,
 ): InfoResponse {
   const year = item.releaseDate ? Number(String(item.releaseDate).slice(0, 4)) : null;
   return {
@@ -335,7 +335,7 @@ export function normalizeMovieboxInfo(
 
 // ─── TV season → EpisodesResponse ────────────────────────────────────────────
 
-export function normalizeTvEpisodes(
+export function normalizeSeriesEpisodes(
   spunId:  string,
   seasons: Array<{ season: TmdbSeasonDetail; airingFilter?: boolean }>
 ): EpisodesResponse {
@@ -365,7 +365,7 @@ export function normalizeTvEpisodes(
 
   return {
     spun_id: spunId,
-    type:    'tv',
+    type:    'series',
     seasons: normalizedSeasons,
   };
 }

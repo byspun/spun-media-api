@@ -10,7 +10,8 @@
 
 import { Hono } from 'hono';
 import type { Env } from '../types/env.js';
-import type { ContentItem } from '../types/index.js';
+import type { ContentItem, ContentType } from '../types/index.js';
+import { fromTmdbMediaType, isContentType, toTmdbMediaType, type TmdbMediaType } from '../internal/mediaType.js';
 import { kvGet, kvSet, CacheKeys, TTL } from '../cache.js';
 import {
   tmdbDiscover,
@@ -50,7 +51,7 @@ interface StudioRow {
 
 function buildStudioDiscoverParams(
   studio:    StudioRow,
-  mediaType: 'movie' | 'tv'
+  wire: TmdbMediaType
 ): Record<string, string | number> | null {
   switch (studio.query_type) {
     case 'watch_provider':
@@ -59,7 +60,7 @@ function buildStudioDiscoverParams(
         watch_region:         'US',
       };
     case 'network':
-      if (mediaType !== 'tv') return null;
+      if (wire !== 'tv') return null;
       return { with_networks: studio.query_value };
     case 'company':
       return { with_companies: studio.query_value };
@@ -91,10 +92,11 @@ discover.get('/trending', async (c) => {
         return anilistToItem(m, row.spun_id);
       })
     );
-  } else if (rawType === 'movie' || rawType === 'tv') {
-    const raw = await getTmdbTrending(c.env, rawType, page);
+  } else if (rawType === 'movies' || rawType === 'series') {
+    const wire = toTmdbMediaType(rawType);
+    const raw = await getTmdbTrending(c.env, wire, page);
     results   = await Promise.all(
-      raw.filter((r) => r.media_type === rawType).map(async (r) => {
+      raw.filter((r) => r.media_type === wire).map(async (r) => {
         const title = r.title || r.name || '';
         const row   = await resolveFromTmdb(c.env, r.id, rawType, title);
         return tmdbResultToItem(r, row.spun_id, rawType);
@@ -112,7 +114,8 @@ discover.get('/trending', async (c) => {
           .filter((r) => r.media_type === 'movie' || r.media_type === 'tv')
           .slice(0, 20)
           .map(async (r) => {
-            const type  = r.media_type as 'movie' | 'tv';
+            const type  = fromTmdbMediaType(r.media_type);
+            if (!type) return null;
             const title = r.title || r.name || '';
             const row   = await resolveFromTmdb(c.env, r.id, type, title);
             return tmdbResultToItem(r, row.spun_id, type);
@@ -126,7 +129,7 @@ discover.get('/trending', async (c) => {
         })
       ),
     ]);
-    results = [...tmdbItems, ...animeItems];
+    results = [...tmdbItems.filter((i): i is ContentItem => i !== null), ...animeItems];
   }
 
   const payload = { page, has_more: results.length >= 20, results };
@@ -155,15 +158,16 @@ discover.get('/popular', async (c) => {
       })
     );
   } else {
-    const type   = (rawType === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv';
+    const type: ContentType = rawType === 'series' ? 'series' : 'movies';
+    const wire              = toTmdbMediaType(type);
     const params: Record<string, string | number> = { sort_by: 'popularity.desc' };
-    
-    if (type === 'tv') {
+
+    if (wire === 'tv') {
       params['vote_count.gte']   = 50;
       params['vote_average.gte'] = 5.0;
     }
 
-    const raw = await tmdbDiscover(c.env, type, params, page);
+    const raw = await tmdbDiscover(c.env, wire, params, page);
     results      = await Promise.all(
       raw.map(async (r) => {
         const title = r.title || r.name || '';
@@ -203,9 +207,10 @@ discover.get('/new', async (c) => {
       })
     );
   } else {
-    const type   = (rawType === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv';
-    const dateField = type === 'movie' ? 'primary_release_date' : 'first_air_date';
-    const raw    = await tmdbDiscover(c.env, type, {
+    const type: ContentType = rawType === 'series' ? 'series' : 'movies';
+    const wire              = toTmdbMediaType(type);
+    const dateField = wire === 'movie' ? 'primary_release_date' : 'first_air_date';
+    const raw    = await tmdbDiscover(c.env, wire, {
       sort_by:                   'release_date.desc',
       [`${dateField}.gte`]:      `${currentYear - 1}-01-01`,
       [`${dateField}.lte`]:      new Date().toISOString().slice(0, 10),
@@ -228,7 +233,7 @@ discover.get('/new', async (c) => {
 // ─── GET /genres ──────────────────────────────────────────────────────────────
 
 discover.get('/genres', async (c) => {
-  const typeFilter = c.req.query('type') as 'movie' | 'tv' | 'anime' | undefined;
+  const typeFilter = c.req.query('type') as ContentType | undefined;
   const cacheKey   = CacheKeys.genres();
   const cached     = await kvGet(c.env, cacheKey);
   if (cached && !typeFilter) return jsonResponse(cached);
@@ -318,15 +323,16 @@ discover.get('/studio/:studioId', async (c) => {
     hasMore = hasNextPage;
   } else {
     // TMDB-based studio (watch_provider, network, company)
-    for (const type of ['movie', 'tv'] as const) {
-      const params = buildStudioDiscoverParams(studio, type);
+    for (const type of ['movies', 'series'] as const) {
+      const wire   = toTmdbMediaType(type);
+      const params = buildStudioDiscoverParams(studio, wire);
       if (!params) continue;
 
-      if (type === 'tv') {
+      if (wire === 'tv') {
         params['vote_count.gte'] = 100;
       }
 
-      const raw = await tmdbDiscover(c.env, type, params, page);
+      const raw = await tmdbDiscover(c.env, wire, params, page);
       const items = await Promise.all(
         raw.map(async (r) => {
           const title = r.title || r.name || '';
@@ -364,8 +370,8 @@ discover.get('/:type', async (c) => {
   const studio  = c.req.query('studio');
   const page    = parseInt(c.req.query('page') ?? '1');
 
-  if (!['movie', 'tv', 'anime'].includes(rawType)) {
-    return errorResponse('INVALID_TYPE', 'Type must be movie, tv, or anime.', 400);
+  if (!isContentType(rawType)) {
+    return errorResponse('INVALID_TYPE', 'Type must be movies, series, or anime.', 400);
   }
 
   const cacheKey = CacheKeys.discover(rawType, genre ?? studio ?? 'all', page);
@@ -413,12 +419,13 @@ discover.get('/:type', async (c) => {
       hasMore = media.length === 20;
     }
   } else {
-    const mediaType = rawType as 'movie' | 'tv';
+    const mediaType = rawType;
+    const wire      = toTmdbMediaType(mediaType);
     let params: Record<string, string | number | boolean> = {
       sort_by: 'popularity.desc',
     };
 
-    if (mediaType === 'tv') {
+    if (wire === 'tv') {
       params['vote_count.gte']   = 50;
       params['vote_average.gte'] = 5.0;
     }
@@ -432,13 +439,13 @@ discover.get('/:type', async (c) => {
       if (!rows.length) return errorResponse('INVALID_STUDIO', 'Unknown studio.', 400);
 
       const studioRow   = rows[0] as StudioRow;
-      const studioParams = buildStudioDiscoverParams(studioRow, mediaType);
+      const studioParams = buildStudioDiscoverParams(studioRow, wire);
       if (!studioParams) {
         return errorResponse('INVALID_STUDIO', 'Studio not available for this content type.', 400);
       }
       params = { ...params, ...studioParams };
 
-      if (mediaType === 'tv') {
+      if (wire === 'tv') {
         params['vote_count.gte'] = 100;
       }
     }
@@ -447,7 +454,7 @@ discover.get('/:type', async (c) => {
       const genreDef = getGenreById(genre);
       if (!genreDef) return errorResponse('INVALID_GENRE', 'Unknown genre.', 400);
 
-      const genreIds = mediaType === 'movie'
+      const genreIds = wire === 'movie'
         ? genreDef.tmdb_movie_genre_ids ?? []
         : genreDef.tmdb_tv_genre_ids    ?? [];
 
@@ -457,7 +464,7 @@ discover.get('/:type', async (c) => {
       params.with_genres = genreIds.join(',');
     }
 
-    const raw   = await tmdbDiscover(c.env, mediaType, params, page);
+    const raw   = await tmdbDiscover(c.env, wire, params, page);
     const items = await Promise.all(
       raw.map(async (r) => {
         const title = r.title || r.name || '';

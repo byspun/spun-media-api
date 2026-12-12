@@ -5,6 +5,7 @@
 
 import type { Env } from './types/env.js';
 import type { ContentItem, ContentType, MediaTitleRow } from './types/index.js';
+import { fromTmdbMediaType, isContentType, toTmdbMediaType } from './internal/mediaType.js';
 import {
   findTmdbByExternalId,
   getTmdbMovieDetail,
@@ -25,7 +26,7 @@ import {
   kitsuMappingId,
   kitsuRating,
   kitsuTitle,
-  kitsuType,
+  kitsuToTmdbMediaType,
 } from './meta/kitsu.js';
 import {
   getByAnilistId,
@@ -64,13 +65,13 @@ export interface ResolveNamespaceInfo {
 }
 
 export const RESOLVE_NAMESPACES: ResolveNamespaceInfo[] = [
-  { namespace: 'tmdb', content_types: ['movie', 'tv'], parameter: 'id' },
-  { namespace: 'imdb', content_types: ['movie', 'tv'], parameter: 'id' },
-  { namespace: 'tvdb', content_types: ['tv'], parameter: 'id' },
+  { namespace: 'tmdb', content_types: ['movies', 'series'], parameter: 'id' },
+  { namespace: 'imdb', content_types: ['movies', 'series'], parameter: 'id' },
+  { namespace: 'tvdb', content_types: ['series'], parameter: 'id' },
   { namespace: 'anilist', content_types: ['anime'], parameter: 'id' },
   { namespace: 'mal', content_types: ['anime'], parameter: 'id' },
   { namespace: 'kitsu', content_types: ['anime'], parameter: 'id' },
-  { namespace: 'moviebox', content_types: ['movie', 'tv'], parameter: 'id' },
+  { namespace: 'moviebox', content_types: ['movies', 'series'], parameter: 'id' },
 ];
 
 const RESOLVE_TIMEOUT_MS = 10_000;
@@ -161,9 +162,10 @@ function tvSearchResult(detail: TmdbTvDetail): TmdbSearchResult {
 async function registerTmdb(
   env: Env,
   detail: TmdbMovieDetail | TmdbTvDetail,
-  type: 'movie' | 'tv',
+  type: ContentType,
 ): Promise<ContentItem> {
-  const title = type === 'movie'
+  const wire = toTmdbMediaType(type);
+  const title = wire === 'movie'
     ? (detail as TmdbMovieDetail).title
     : (detail as TmdbTvDetail).name;
   if (!title) fail('RESOLVE_UNSUPPORTED_RESULT', 422);
@@ -171,14 +173,14 @@ async function registerTmdb(
   const external = detail.external_ids;
   const row = await resolveFromTmdb(env, detail.id, type, title, {
     imdbId: external?.imdb_id ?? null,
-    tvdbId: type === 'tv' ? (external as TmdbTvDetail['external_ids'])?.tvdb_id ?? null : null,
+    tvdbId: wire === 'tv' ? (external as TmdbTvDetail['external_ids'])?.tvdb_id ?? null : null,
     summary: {
-      year: extractYear(type === 'movie' ? (detail as TmdbMovieDetail).release_date : (detail as TmdbTvDetail).first_air_date),
+      year: extractYear(wire === 'movie' ? (detail as TmdbMovieDetail).release_date : (detail as TmdbTvDetail).first_air_date),
       rating: typeof detail.vote_average === 'number' ? Number(detail.vote_average.toFixed(1)) : null,
       posterPath: detail.poster_path ? tmdbPoster(detail.poster_path, 'w342') : null,
     },
   });
-  const result = type === 'movie'
+  const result = wire === 'movie'
     ? movieSearchResult(detail as TmdbMovieDetail)
     : tvSearchResult(detail as TmdbTvDetail);
   return tmdbResultToItem(result, row.spun_id, type);
@@ -187,10 +189,10 @@ async function registerTmdb(
 async function resolveTmdbId(
   env: Env,
   id: number,
-  requestedType?: 'movie' | 'tv',
+  requestedType?: ContentType,
 ): Promise<ContentItem> {
   if (requestedType) {
-    const detail = requestedType === 'movie'
+    const detail = requestedType === 'movies'
       ? await withTimeout(getTmdbMovieDetail(env, id))
       : await withTimeout(getTmdbTvDetail(env, id));
     if (!detail) fail('RESOLVE_CONTENT_NOT_FOUND', 404);
@@ -202,8 +204,8 @@ async function resolveTmdbId(
     getTmdbTvDetail(env, id),
   ]));
   if (movie && tv) fail('RESOLVE_AMBIGUOUS', 409);
-  if (movie) return registerTmdb(env, movie, 'movie');
-  if (tv) return registerTmdb(env, tv, 'tv');
+  if (movie) return registerTmdb(env, movie, 'movies');
+  if (tv) return registerTmdb(env, tv, 'series');
   fail('RESOLVE_CONTENT_NOT_FOUND', 404);
 }
 
@@ -226,10 +228,9 @@ async function resolveTmdbExternal(
     ? await withTimeout(getTmdbMovieDetail(env, match.id))
     : await withTimeout(getTmdbTvDetail(env, match.id));
   if (!detail) fail('RESOLVE_METADATA_UNAVAILABLE', 503);
-  if (match.media_type !== 'movie' && match.media_type !== 'tv') {
-    fail('RESOLVE_NAMESPACE_TYPE_MISMATCH', 400);
-  }
-  return registerTmdb(env, detail, match.media_type);
+  const contentType = fromTmdbMediaType(match.media_type);
+  if (!contentType) fail('RESOLVE_NAMESPACE_TYPE_MISMATCH', 400);
+  return registerTmdb(env, detail, contentType);
 }
 
 async function resolveAnilist(env: Env, id: number): Promise<ContentItem> {
@@ -265,7 +266,7 @@ async function findTmdbForKitsu(
   if (!anime) return null;
   const title = kitsuTitle(anime);
   const year = anime.attributes.startDate ? Number(anime.attributes.startDate.slice(0, 4)) : null;
-  const expectedType = kitsuType(anime);
+  const expectedType = kitsuToTmdbMediaType(anime);
   const search = await withTimeout(searchTmdb(env, title, 1));
   const candidates = search.results.filter((candidate) => {
     const candidateTitle = candidate.media_type === 'movie' ? candidate.title : candidate.name;
@@ -357,7 +358,7 @@ async function resolveKitsu(env: Env, id: number): Promise<ContentItem> {
 async function resolveMoviebox(
   env: Env,
   id: string,
-  requestedType?: 'movie' | 'tv',
+  requestedType?: ContentType,
 ): Promise<ContentItem> {
   const info = await withTimeout(getMovieboxInfoById(env, id));
   if (!info) fail('RESOLVE_CONTENT_NOT_FOUND', 404);
@@ -367,7 +368,8 @@ async function resolveMoviebox(
     fail('UNSUPPORTED_SUBJECT_TYPE', 422);
   }
 
-  const type: 'movie' | 'tv' = subjectType === 1 ? 'movie' : 'tv';
+  // MovieBox encodes the kind numerically: 1 = movie, 2 = series.
+  const type: ContentType = subjectType === 1 ? 'movies' : 'series';
   if (requestedType && requestedType !== type) {
     fail('RESOLVE_NAMESPACE_TYPE_MISMATCH', 400);
   }
@@ -420,13 +422,13 @@ async function resolveExisting(
   env: Env,
   namespace: ResolveNamespace,
   id: string,
-  requestedType?: 'movie' | 'tv',
+  requestedType?: ContentType,
 ): Promise<ContentItem | null> {
   if (namespace === 'tmdb') {
     const numericId = Number(id);
     const row = requestedType
       ? await getByTmdbId(env, numericId, requestedType)
-      : (await getByTmdbId(env, numericId, 'movie')) ?? (await getByTmdbId(env, numericId, 'tv'));
+      : (await getByTmdbId(env, numericId, 'movies')) ?? (await getByTmdbId(env, numericId, 'series'));
     if (!row) return null;
     return storedSummaryItem(row) ?? resolveTmdbId(env, numericId, row.content_type === 'anime' ? undefined : row.content_type);
   }
@@ -434,7 +436,7 @@ async function resolveExisting(
   if (namespace === 'imdb') {
     const row = await getByImdbId(env, id);
     if (!row || row.content_type === 'anime' || row.tmdb_id === null) return null;
-    const detail = row.content_type === 'movie'
+    const detail = row.content_type === 'movies'
       ? await withTimeout(getTmdbMovieDetail(env, row.tmdb_id))
       : await withTimeout(getTmdbTvDetail(env, row.tmdb_id));
     if (!detail) fail('RESOLVE_METADATA_UNAVAILABLE', 503);
@@ -483,9 +485,9 @@ export async function resolveIdentifier(
   if (!id.trim()) fail('RESOLVE_IDENTIFIER_REQUIRED', 400);
   validateIdentifier(normalizedNamespace, id.trim());
 
-  let type: 'movie' | 'tv' | undefined;
+  let type: ContentType | undefined;
   if (requestedType !== undefined) {
-    if (requestedType !== 'movie' && requestedType !== 'tv') {
+    if (!isContentType(requestedType)) {
       fail('RESOLVE_NAMESPACE_TYPE_MISMATCH', 400);
     }
     type = requestedType;

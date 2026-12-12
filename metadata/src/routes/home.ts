@@ -1,8 +1,8 @@
 // metadata/src/routes/home.ts
 // Homepage endpoints:
 //   GET /home          — general (all types mixed)
-//   GET /home/movie    — movie-specific
-//   GET /home/tv       — TV-specific
+//   GET /home/movies   — movies-specific
+//   GET /home/series   — series-specific
 //   GET /home/anime    — anime-specific
 //
 // These routes are now pure KV reads. The heavy lifting is done
@@ -15,16 +15,16 @@ import { jsonResponse, errorResponse } from '../normalizer.js';
 
 const home = new Hono<{ Bindings: Env }>();
 
-home.get('/movie', async (c) => {
-  const cached = await kvGet(c.env, CacheKeys.home('movie'));
+home.get('/movies', async (c) => {
+  const cached = await kvGet(c.env, CacheKeys.home('movies'));
   if (!cached) {
     return errorResponse('SERVICE_OFFLINE', 'Homepage is being built. Try again in a moment.', 503);
   }
   return jsonResponse(cached);
 });
 
-home.get('/tv', async (c) => {
-  const cached = await kvGet(c.env, CacheKeys.home('tv'));
+home.get('/series', async (c) => {
+  const cached = await kvGet(c.env, CacheKeys.home('series'));
   if (!cached) {
     return errorResponse('SERVICE_OFFLINE', 'Homepage is being built. Try again in a moment.', 503);
   }
@@ -48,7 +48,7 @@ home.get('/', async (c) => {
 });
 
 home.get('/status', async (c) => {
-  const types = ['all', 'movie', 'tv', 'anime'];
+  const types = ['all', 'movies', 'series', 'anime'];
   const statuses = await Promise.all(
     types.map(async (type) => {
       const status = await kvGet(c.env, CacheKeys.homeBuildStatus(type));

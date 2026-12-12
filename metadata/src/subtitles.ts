@@ -75,7 +75,8 @@ export async function resolveSubtitleTracks(
     api_key: env.SUBDL_API_KEY,
     languages: options.language ?? 'EN',
     subs_per_page: '5',
-    type: row.content_type === 'movie' ? 'movie' : 'tv',
+    // SubDL's protocol uses 'movie' | 'tv'; anime rows are catalogued as 'tv'.
+    type: row.content_type === 'movies' ? 'movie' : 'tv',
   });
 
   if (row.imdb_id) params.set('imdb_id', row.imdb_id.replace(/^tt/, ''));

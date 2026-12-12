@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS public.media_titles (
   kitsu_id BIGINT,
   moviebox_id TEXT,
   CONSTRAINT media_titles_pkey PRIMARY KEY (spun_id),
-  CONSTRAINT media_titles_content_type_check CHECK (content_type IN ('movie', 'tv', 'anime')),
+  CONSTRAINT media_titles_content_type_check CHECK (content_type IN ('movies', 'series', 'anime')),
   CONSTRAINT media_titles_daratech_score_check CHECK (daratech_score >= 0 AND daratech_score <= 100)
 );
 
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS public.provider_health (
   last_error TEXT,
   checked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   CONSTRAINT provider_health_pkey PRIMARY KEY (id),
-  CONSTRAINT provider_health_content_type_check CHECK (content_type IN ('movie', 'tv', 'anime')),
+  CONSTRAINT provider_health_content_type_check CHECK (content_type IN ('movies', 'series', 'anime')),
   CONSTRAINT provider_health_status_check CHECK (status IN ('healthy', 'degraded', 'down'))
 );
 

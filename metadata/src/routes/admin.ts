@@ -5,8 +5,8 @@ import { bumpCacheVersion } from '../cache.js';
 import {
   buildAndCacheAnimeHome,
   buildAndCacheGeneralHome,
-  buildAndCacheMovieHome,
-  buildAndCacheTvHome,
+  buildAndCacheMoviesHome,
+  buildAndCacheSeriesHome,
 } from '../cron/home.js';
 import { backfillTitleSummaries } from '../cron/summary-backfill.js';
 import { registerCuratedFranchises } from '../franchise-registration.js';
@@ -72,8 +72,8 @@ admin.post('/home/build', async (c) => {
   const logger = metadataLogger(c.env, c.executionCtx);
   const buildPromise = (async () => {
     switch (type) {
-      case 'movie': return buildAndCacheMovieHome(c.env);
-      case 'tv': return buildAndCacheTvHome(c.env);
+      case 'movies': return buildAndCacheMoviesHome(c.env);
+      case 'series': return buildAndCacheSeriesHome(c.env);
       case 'anime': return buildAndCacheAnimeHome(c.env);
       case 'all': return buildAndCacheGeneralHome(c.env);
       default: throw new Error(`Unsupported homepage type: ${type}`);
@@ -106,10 +106,10 @@ admin.post('/home/backfill', async (c) => {
 admin.post('/home/warm-cache', async (c) => {
   const type = c.req.query('type') || 'all';
   const logger = metadataLogger(c.env, c.executionCtx);
-  const task = type === 'movie'
-    ? buildAndCacheMovieHome(c.env)
-    : type === 'tv'
-      ? buildAndCacheTvHome(c.env)
+  const task = type === 'movies'
+    ? buildAndCacheMoviesHome(c.env)
+    : type === 'series'
+      ? buildAndCacheSeriesHome(c.env)
       : type === 'anime'
         ? buildAndCacheAnimeHome(c.env)
         : buildAndCacheGeneralHome(c.env);

@@ -3,7 +3,7 @@
 
 // ─── Core ─────────────────────────────────────────────────────────────────────
 
-export type ContentType = 'movie' | 'tv' | 'anime';
+export type ContentType = 'movies' | 'series' | 'anime';
 
 // ─── Universal card shape — used in every list context ────────────────────────
 
@@ -114,7 +114,7 @@ export interface InfoResponse {
 
 export interface EpisodesResponse {
   spun_id: string;
-  type:    'tv' | 'anime';
+  type:    'series' | 'anime';
   seasons: SeasonDetail[];
 }
 

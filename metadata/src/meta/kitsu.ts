@@ -249,6 +249,8 @@ export function kitsuMappingId(anime: KitsuAnime, sites: string[]): number | nul
   return Number(value);
 }
 
-export function kitsuType(anime: KitsuAnime): 'movie' | 'tv' {
+// Kitsu's subtype vocabulary is projected onto TMDB's wire vocabulary so the
+// result can be compared directly against TMDB search candidates.
+export function kitsuToTmdbMediaType(anime: KitsuAnime): 'movie' | 'tv' {
   return anime.attributes.subtype?.toUpperCase() === 'MOVIE' ? 'movie' : 'tv';
 }

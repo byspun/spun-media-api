@@ -35,14 +35,14 @@ import { typeMoon }           from './type-moon.js';
 import type { FranchiseDefinition, FranchiseEntry } from '../types.js';
 
 export const FRANCHISE_REGISTRY: Record<string, FranchiseDefinition> = {
-  mcu:                 { name: 'MCU Line-Up',          type: 'movie', entries: mcu },
-  dceu:                { name: 'DC Extended Universe', type: 'movie', entries: dceu },
-  dcu:                 { name: 'DC Universe',          type: 'movie', entries: dcu },
-  'fast-furious':      { name: 'Fast & Furious',       type: 'movie', entries: fastFurious },
-  'mission-impossible': { name: 'Mission: Impossible', type: 'movie', entries: missionImpossible },
-  'james-bond':        { name: 'James Bond',           type: 'movie', entries: jamesBond },
-  'marvel-tv':         { name: 'Marvel TV',            type: 'tv',    entries: marvelTv },
-  'star-wars':         { name: 'Star Wars Universe',   type: 'tv',    entries: starWars },
+  mcu:                 { name: 'MCU Line-Up',          type: 'movies', entries: mcu },
+  dceu:                { name: 'DC Extended Universe', type: 'movies', entries: dceu },
+  dcu:                 { name: 'DC Universe',          type: 'movies', entries: dcu },
+  'fast-furious':      { name: 'Fast & Furious',       type: 'movies', entries: fastFurious },
+  'mission-impossible': { name: 'Mission: Impossible', type: 'movies', entries: missionImpossible },
+  'james-bond':        { name: 'James Bond',           type: 'movies', entries: jamesBond },
+  'marvel-tv':         { name: 'Marvel TV',            type: 'series', entries: marvelTv },
+  'star-wars':         { name: 'Star Wars Universe',   type: 'series', entries: starWars },
   'attack-on-titan':   { name: 'Attack on Titan',      type: 'anime', entries: attackOnTitan },
   'fate-universe':     { name: 'Fate Universe',        type: 'anime', entries: fateUniverse },
   'shounen-big-three': { name: 'Shounen Big Three',    type: 'anime', entries: shounenBigThree },

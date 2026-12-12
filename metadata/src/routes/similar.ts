@@ -1,17 +1,18 @@
 // metadata/src/routes/similar.ts
 // Similar content endpoints:
-//   GET /v1/similar/movie/:spunId
-//   GET /v1/similar/tv/:spunId
+//   GET /v1/similar/movies/:spunId
+//   GET /v1/similar/series/:spunId
 //   GET /v1/similar/anime/:spunId
 
 import { Hono } from 'hono';
 import type { Env } from '../types/env.js';
-import type { ContentItem } from '../types/index.js';
+import type { ContentItem, ContentType } from '../types/index.js';
 import { kvGet, kvSet, TTL } from '../cache.js';
 import { getBySpunId, resolveFromTmdb, resolveFromAnilist } from '../identity/resolver.js';
 import { searchTmdb, tmdbFetch } from '../meta/tmdb.js';
 import { getAnilistRecommendations, anilistTitle } from '../meta/anilist.js';
 import { anilistToItem, tmdbResultToItem, jsonResponse, errorResponse } from '../normalizer.js';
+import { toTmdbMediaType } from '../internal/mediaType.js';
 
 const similar = new Hono<{ Bindings: Env }>();
 
@@ -77,20 +78,21 @@ async function fetchTasteDive(
 async function tasteDiveToItem(
   env:       Env,
   result:    TasteDiveResult,
-  mediaType: 'movie' | 'tv'
+  mediaType: ContentType
 ): Promise<ContentItem | null> {
   try {
     const tmdb = await searchTmdb(env, result.name, 1);
     if (!tmdb.results.length) return null;
 
+    const wire = toTmdbMediaType(mediaType);
     const normalizedName = result.name.toLowerCase().trim();
     const match = tmdb.results.find((r) =>
-      r.media_type === mediaType &&
+      r.media_type === wire &&
       (r.title || r.name || '').toLowerCase().trim() === normalizedName
     ) ?? tmdb.results.find((r) =>
-      r.media_type === mediaType &&
+      r.media_type === wire &&
       (r.title || r.name || '').toLowerCase().includes(normalizedName)
-    ) ?? tmdb.results.find((r) => r.media_type === mediaType);
+    ) ?? tmdb.results.find((r) => r.media_type === wire);
 
     if (!match) return null;
 
@@ -109,16 +111,16 @@ function similarCacheKey(type: string, spunId: string): string {
   return `similar:${type}:${spunId}`;
 }
 
-async function movieOrTvSimilar(
+async function moviesOrSeriesSimilar(
   env:       Env,
   spunId:    string,
-  contentType: 'movie' | 'tv'
+  contentType: ContentType
 ): Promise<{ results: ContentItem[] }> {
   const row = await getBySpunId(env, spunId);
   if (!row) throw new Error('NOT_FOUND');
   if (row.content_type !== contentType) throw new Error('INVALID_TYPE');
 
-  const tasteType: TasteDiveType = contentType === 'movie' ? 'movie' : 'show';
+  const tasteType: TasteDiveType = contentType === 'movies' ? 'movie' : 'show';
   const tasteResults = await fetchTasteDive(env, row.title, tasteType);
   const tasteItems = await Promise.all(
     tasteResults.map((result) => tasteDiveToItem(env, result, contentType))
@@ -131,13 +133,13 @@ async function movieOrTvSimilar(
   if (!results.length && row.tmdb_id) {
     const recs = await tmdbFetch<{ results: any[] }>(
       env,
-      `/${contentType}/${row.tmdb_id}/recommendations`
+      `/${toTmdbMediaType(contentType)}/${row.tmdb_id}/recommendations`
     );
 
     if (recs?.results?.length) {
       const resolvedItems = await Promise.all(
         recs.results.slice(0, 20).map(async (result) => {
-          const title = contentType === 'movie'
+          const title = contentType === 'movies'
             ? (result.title || result.original_title || '')
             : (result.name || result.original_name || '');
           const resolved = await resolveFromTmdb(env, result.id, contentType, title);
@@ -151,16 +153,16 @@ async function movieOrTvSimilar(
   return { results };
 }
 
-// ─── GET /similar/movie/:spunId ───────────────────────────────────────────────
+// ─── GET /similar/movies/:spunId ───────────────────────────────────────────────
 
-similar.get('/movie/:spunId', async (c) => {
+similar.get('/movies/:spunId', async (c) => {
   const spunId = c.req.param('spunId');
-  const cacheKey = similarCacheKey('movie', spunId);
+  const cacheKey = similarCacheKey('movies', spunId);
   const cached = await kvGet(c.env, cacheKey);
   if (cached) return jsonResponse(cached);
 
   try {
-    const payload = { spun_id: spunId, ...(await movieOrTvSimilar(c.env, spunId, 'movie')) };
+    const payload = { spun_id: spunId, ...(await moviesOrSeriesSimilar(c.env, spunId, 'movies')) };
     await kvSet(c.env, cacheKey, payload, TTL.metadata);
     return jsonResponse(payload);
   } catch (err) {
@@ -175,16 +177,16 @@ similar.get('/movie/:spunId', async (c) => {
   }
 });
 
-// ─── GET /similar/tv/:spunId ──────────────────────────────────────────────────
+// ─── GET /similar/series/:spunId ──────────────────────────────────────────────────
 
-similar.get('/tv/:spunId', async (c) => {
+similar.get('/series/:spunId', async (c) => {
   const spunId = c.req.param('spunId');
-  const cacheKey = similarCacheKey('tv', spunId);
+  const cacheKey = similarCacheKey('series', spunId);
   const cached = await kvGet(c.env, cacheKey);
   if (cached) return jsonResponse(cached);
 
   try {
-    const payload = { spun_id: spunId, ...(await movieOrTvSimilar(c.env, spunId, 'tv')) };
+    const payload = { spun_id: spunId, ...(await moviesOrSeriesSimilar(c.env, spunId, 'series')) };
     await kvSet(c.env, cacheKey, payload, TTL.metadata);
     return jsonResponse(payload);
   } catch (err) {
@@ -192,7 +194,7 @@ similar.get('/tv/:spunId', async (c) => {
       return errorResponse('NOT_FOUND', 'Title not found.', 404);
     }
     if (err instanceof Error && err.message === 'INVALID_TYPE') {
-      return errorResponse('INVALID_TYPE', 'This endpoint is for TV shows only.', 400);
+      return errorResponse('INVALID_TYPE', 'This endpoint is for series only.', 400);
     }
     console.error('[Similar] TV endpoint failed:', err);
     return errorResponse('UPSTREAM_ERROR', 'Could not retrieve similar titles.', 502);

@@ -4,7 +4,7 @@
 // resolving spun_ids in batch, and caching the final results in KV.
 
 import type { Env } from '../types/env.js';
-import type { AniListMedia, ContentItem, HomeRow, MediaTitleRow } from '../types/index.js';
+import type { AniListMedia, ContentItem, ContentType, HomeRow, MediaTitleRow } from '../types/index.js';
 import { kvSet, CacheKeys, TTL, updateHomeBuildStatus } from '../cache.js';
 import {
   getTmdbTrending,
@@ -38,8 +38,8 @@ import { getDb } from '../db.js';
 
 // Config imports
 import { homeHero }   from '../config/hero/home.js';
-import { movieHero }  from '../config/hero/movie.js';
-import { tvHero }     from '../config/hero/tv.js';
+import { moviesHero }  from '../config/hero/movies.js';
+import { seriesHero }  from '../config/hero/series.js';
 import { animeHero }  from '../config/hero/anime.js';
 import {
   mcu, dceu, dcu, fastFurious, missionImpossible, jamesBond,
@@ -57,8 +57,8 @@ async function madeInNaijaRow(env: Env): Promise<HomeRow> {
   const empty: HomeRow = { id: 'made-in-naija', title: 'Made in Naija', items: [] };
   try {
     const items = (await getMadeInNaija(env)).slice(0, ROW_MAX);
-    const rows = await Promise.all(items.map((item) => resolveFromMoviebox(env, String(item.subjectId), 'movie', item.title, { year: item.releaseDate ? Number(String(item.releaseDate).slice(0, 4)) || null : null, rating: item.rating ?? null, posterPath: item.poster ?? null })));
-    return { id: 'made-in-naija', title: 'Made in Naija', items: rows.filter(Boolean).map((row) => ({ spun_id: row!.spun_id, type: 'movie' as const, title: row!.title, year: row!.year, rating: row!.rating, poster: row!.poster_path })) };
+    const rows = await Promise.all(items.map((item) => resolveFromMoviebox(env, String(item.subjectId), 'movies', item.title, { year: item.releaseDate ? Number(String(item.releaseDate).slice(0, 4)) || null : null, rating: item.rating ?? null, posterPath: item.poster ?? null })));
+    return { id: 'made-in-naija', title: 'Made in Naija', items: rows.filter(Boolean).map((row) => ({ spun_id: row!.spun_id, type: 'movies' as const, title: row!.title, year: row!.year, rating: row!.rating, poster: row!.poster_path })) };
   } catch { return empty; }
 }
 
@@ -67,7 +67,7 @@ async function madeInNaijaRow(env: Env): Promise<HomeRow> {
 async function tmdbToItems(
   env:  Env,
   raw:  Array<Record<string, any>>,
-  type: 'movie' | 'tv',
+  type: ContentType,
   limit = ROW_MAX
 ): Promise<ContentItem[]> {
   const slice = raw.slice(0, limit);
@@ -141,7 +141,7 @@ function uniqueAnilistResults(rawLists: AniListMedia[][]): AniListMedia[] {
 async function resolveTmdbLists(
   env: Env,
   rawLists: Array<Array<Record<string, any>>>,
-  type: 'movie' | 'tv',
+  type: ContentType,
 ): Promise<Map<number, MediaTitleRow>> {
   const unique = uniqueTmdbResults(rawLists);
   if (!unique.length) return new Map();
@@ -181,7 +181,7 @@ async function resolveAnilistList(
 function mapTmdbItems(
   raw: Array<Record<string, any>>,
   rows: Map<number, MediaTitleRow>,
-  type: 'movie' | 'tv',
+  type: ContentType,
 ): ContentItem[] {
   return raw.slice(0, ROW_MAX).map((item) => {
     const row = rows.get(Number(item.id));
@@ -223,12 +223,12 @@ async function hydrateHomeItem(env: Env, row: HomeIdentityRow): Promise<ContentI
   };
 
   try {
-    if (row.content_type === 'movie' && row.tmdb_id) {
+    if (row.content_type === 'movies' && row.tmdb_id) {
       const detail = await getTmdbMovieDetail(env, row.tmdb_id);
       if (!detail) return fallback;
       return {
         spun_id: row.spun_id,
-        type: 'movie',
+        type: 'movies',
         title: detail.title || row.title,
         year: extractYear(detail.release_date),
         rating: typeof detail.vote_average === 'number'
@@ -238,12 +238,12 @@ async function hydrateHomeItem(env: Env, row: HomeIdentityRow): Promise<ContentI
       };
     }
 
-    if (row.content_type === 'tv' && row.tmdb_id) {
+    if (row.content_type === 'series' && row.tmdb_id) {
       const detail = await getTmdbTvDetail(env, row.tmdb_id);
       if (!detail) return fallback;
       return {
         spun_id: row.spun_id,
-        type: 'tv',
+        type: 'series',
         title: detail.name || row.title,
         year: extractYear(detail.first_air_date),
         rating: typeof detail.vote_average === 'number'
@@ -359,7 +359,7 @@ function merge(...arrays: ContentItem[][]): ContentItem[] {
 
 // ─── Builders ─────────────────────────────────────────────────────────────────
 
-export async function buildMovieHome(env: Env) {
+export async function buildMoviesHome(env: Env) {
   const year = new Date().getFullYear();
   const [
     trending, nowPlaying, upcoming, thisYear, allTimeGreats, hiddenGems,
@@ -391,24 +391,24 @@ export async function buildMovieHome(env: Env) {
     actionItems, comedyItems, scifiItems, romanceItems, horrorItems, shortItems, epicItems,
     awardItems, worldItems, docsItems, animatedItems, throwbackItems,
   ] = await Promise.all([
-    tmdbToItems(env, trending,      'movie'),
-    tmdbToItems(env, nowPlaying,    'movie'),
-    tmdbToItems(env, upcoming,      'movie'),
-    tmdbToItems(env, thisYear,      'movie'),
-    tmdbToItems(env, allTimeGreats, 'movie'),
-    tmdbToItems(env, hiddenGems,    'movie'),
-    tmdbToItems(env, action,        'movie'),
-    tmdbToItems(env, comedy,        'movie'),
-    tmdbToItems(env, scifi,         'movie'),
-    tmdbToItems(env, romance,       'movie'),
-    tmdbToItems(env, horror,        'movie'),
-    tmdbToItems(env, shortWatch,    'movie'),
-    tmdbToItems(env, epicWatch,     'movie'),
-    tmdbToItems(env, awardWinners,  'movie'),
-    tmdbToItems(env, worldCinema,   'movie'),
-    tmdbToItems(env, docs,          'movie'),
-    tmdbToItems(env, animated,      'movie'),
-    tmdbToItems(env, throwback,     'movie'),
+    tmdbToItems(env, trending,      'movies'),
+    tmdbToItems(env, nowPlaying,    'movies'),
+    tmdbToItems(env, upcoming,      'movies'),
+    tmdbToItems(env, thisYear,      'movies'),
+    tmdbToItems(env, allTimeGreats, 'movies'),
+    tmdbToItems(env, hiddenGems,    'movies'),
+    tmdbToItems(env, action,        'movies'),
+    tmdbToItems(env, comedy,        'movies'),
+    tmdbToItems(env, scifi,         'movies'),
+    tmdbToItems(env, romance,       'movies'),
+    tmdbToItems(env, horror,        'movies'),
+    tmdbToItems(env, shortWatch,    'movies'),
+    tmdbToItems(env, epicWatch,     'movies'),
+    tmdbToItems(env, awardWinners,  'movies'),
+    tmdbToItems(env, worldCinema,   'movies'),
+    tmdbToItems(env, docs,          'movies'),
+    tmdbToItems(env, animated,      'movies'),
+    tmdbToItems(env, throwback,     'movies'),
   ]);
 
   const [mcuRow, dceuRow, dcuRow, ffRow, miRow, bondRow] = await Promise.all([
@@ -421,7 +421,7 @@ export async function buildMovieHome(env: Env) {
   ]);
 
   const [hero, naijaRow] = await Promise.all([
-    buildHero(env, movieHero, trendingItems),
+    buildHero(env, moviesHero, trendingItems),
     madeInNaijaRow(env),
   ]);
 
@@ -453,7 +453,7 @@ export async function buildMovieHome(env: Env) {
   };
 }
 
-export async function buildTvHome(env: Env) {
+export async function buildSeriesHome(env: Env) {
   const year      = new Date().getFullYear();
   const yearStart = `${year}-01-01`;
   const month30   = new Date(Date.now() - 30 * 86400000).toISOString().split('T')[0];
@@ -491,7 +491,7 @@ export async function buildTvHome(env: Env) {
     trending, onTheAir, newSeasons, netflix, thisYear, allTimeGreats, bingeWorthy,
     cantLookAway, comedy, feel, sciFiFantasy, miniseries, hiddenGems, longRunners,
     kDrama, british, hbo, a24, critAcc, ended, throwback,
-  ], 'tv');
+  ], 'series');
 
   const [
     trendingItems, onAirItems, newItems, netflixItems, thisYearItems, allTimeItems, bingeItems,
@@ -501,11 +501,11 @@ export async function buildTvHome(env: Env) {
     trending, onTheAir, newSeasons, netflix, thisYear, allTimeGreats, bingeWorthy,
     cantLookAway, comedy, feel, sciFiFantasy, miniseries, hiddenGems, longRunners,
     kDrama, british, hbo, a24, critAcc, ended, throwback,
-  ].map((raw) => mapTmdbItems(raw, tvRows, 'tv'));
+  ].map((raw) => mapTmdbItems(raw, tvRows, 'series'));
 
   const marvelTvRow = await franchiseRow(env, 'marvel-tv', 'Marvel TV Universe', marvelTv);
   const starWarsRow = await franchiseRow(env, 'star-wars', 'Star Wars Universe', starWars);
-  const hero        = await buildHero(env, tvHero, trendingItems);
+  const hero        = await buildHero(env, seriesHero, trendingItems);
 
   return {
     hero,
@@ -704,8 +704,8 @@ export async function buildGeneralHome(env: Env) {
       tmdbTrending, tmdbNowPlaying, tmdbAction, tmdbComedy, tmdbThriller,
       tmdbFeel, tmdbScifi, tmdbHorror, tmdbCritAcc, tmdbHiddenGems,
       tmdbShortWatch,
-    ], 'movie'),
-    resolveTmdbLists(env, [tmdbOnAir, tmdbBinge, tmdbShortTv, tmdbKDrama], 'tv'),
+    ], 'movies'),
+    resolveTmdbLists(env, [tmdbOnAir, tmdbBinge, tmdbShortTv, tmdbKDrama], 'series'),
     resolveAnilistList(env, [
       anilistTrending, anilistAiring, anilistSeasonal, anilistAction,
       anilistComedy, anilistPsych, anilistSliceOfLife, anilistScifi,
@@ -714,23 +714,23 @@ export async function buildGeneralHome(env: Env) {
     ]),
   ]);
 
-  const tmdbTrendingItems = mapTmdbItems(tmdbTrending, movieRows, 'movie');
-  const nowPlayingItems = mapTmdbItems(tmdbNowPlaying, movieRows, 'movie');
-  const onAirItems = mapTmdbItems(tmdbOnAir, tvRows, 'tv');
+  const tmdbTrendingItems = mapTmdbItems(tmdbTrending, movieRows, 'movies');
+  const nowPlayingItems = mapTmdbItems(tmdbNowPlaying, movieRows, 'movies');
+  const onAirItems = mapTmdbItems(tmdbOnAir, tvRows, 'series');
   const anilistTrendingItems = mapAnilistItems(anilistTrending, animeRows);
   const airingItems = mapAnilistItems(anilistAiring, animeRows);
   const seasonalItems = mapAnilistItems(anilistSeasonal, animeRows);
-  const tmdbActionItems = mapTmdbItems(tmdbAction, movieRows, 'movie');
+  const tmdbActionItems = mapTmdbItems(tmdbAction, movieRows, 'movies');
   const anilistActionItems = mapAnilistItems(anilistAction, animeRows);
-  const tmdbComedyItems = mapTmdbItems(tmdbComedy, movieRows, 'movie');
+  const tmdbComedyItems = mapTmdbItems(tmdbComedy, movieRows, 'movies');
   const anilistComedyItems = mapAnilistItems(anilistComedy, animeRows);
-  const tmdbThrillerItems = mapTmdbItems(tmdbThriller, movieRows, 'movie');
+  const tmdbThrillerItems = mapTmdbItems(tmdbThriller, movieRows, 'movies');
   const anilistPsychItems = mapAnilistItems(anilistPsych, animeRows);
-  const tmdbFeelItems = mapTmdbItems(tmdbFeel, movieRows, 'movie');
+  const tmdbFeelItems = mapTmdbItems(tmdbFeel, movieRows, 'movies');
   const anilistSliceItems = mapAnilistItems(anilistSliceOfLife, animeRows);
-  const tmdbScifiItems = mapTmdbItems(tmdbScifi, movieRows, 'movie');
+  const tmdbScifiItems = mapTmdbItems(tmdbScifi, movieRows, 'movies');
   const anilistScifiItems = mapAnilistItems(anilistScifi, animeRows);
-  const tmdbHorrorItems = mapTmdbItems(tmdbHorror, movieRows, 'movie');
+  const tmdbHorrorItems = mapTmdbItems(tmdbHorror, movieRows, 'movies');
   const anilistDarkItems = mapAnilistItems(anilistDark, animeRows);
   const animeAllTimeItems = mapAnilistItems(animeAllTime, animeRows);
   const animeSeasonItems = mapAnilistItems(animeSeason, animeRows);
@@ -738,13 +738,13 @@ export async function buildGeneralHome(env: Env) {
   const animeClassicItems = mapAnilistItems(animeClassic, animeRows);
   const animeOtakuItems = mapAnilistItems(animeOtaku, animeRows);
   const animeFilmItems = mapAnilistItems(animeFilms, animeRows);
-  const tmdbCritItems = mapTmdbItems(tmdbCritAcc, movieRows, 'movie');
-  const tmdbHiddenMovieItems = mapTmdbItems(tmdbHiddenGems, movieRows, 'movie');
+  const tmdbCritItems = mapTmdbItems(tmdbCritAcc, movieRows, 'movies');
+  const tmdbHiddenMovieItems = mapTmdbItems(tmdbHiddenGems, movieRows, 'movies');
   const anilistHiddenItems = mapAnilistItems(anilistHiddenGems, animeRows);
-  const tmdbBingeItems = mapTmdbItems(tmdbBinge, tvRows, 'tv');
-  const tmdbShortMovieItems = mapTmdbItems(tmdbShortWatch, movieRows, 'movie');
-  const tmdbShortTvItems = mapTmdbItems(tmdbShortTv, tvRows, 'tv');
-  const tmdbKDramaItems = mapTmdbItems(tmdbKDrama, tvRows, 'tv');
+  const tmdbBingeItems = mapTmdbItems(tmdbBinge, tvRows, 'series');
+  const tmdbShortMovieItems = mapTmdbItems(tmdbShortWatch, movieRows, 'movies');
+  const tmdbShortTvItems = mapTmdbItems(tmdbShortTv, tvRows, 'series');
+  const tmdbKDramaItems = mapTmdbItems(tmdbKDrama, tvRows, 'series');
 
   const trendingMixed   = merge(tmdbTrendingItems, anilistTrendingItems).slice(0, ROW_MAX);
   const newThisWeek     = merge(nowPlayingItems, onAirItems, seasonalItems).slice(0, ROW_MAX);
@@ -811,28 +811,28 @@ export async function buildAndCacheGeneralHome(env: Env) {
   }
 }
 
-export async function buildAndCacheMovieHome(env: Env) {
+export async function buildAndCacheMoviesHome(env: Env) {
   try {
-    await updateHomeBuildStatus(env, 'movie', { status: 'in_progress', started_at: new Date().toISOString(), finished_at: null, error: null });
-    const payload = await buildMovieHome(env);
-    await kvSet(env, CacheKeys.home('movie'), payload, TTL.home);
-    await updateHomeBuildStatus(env, 'movie', { status: 'completed', finished_at: new Date().toISOString() });
+    await updateHomeBuildStatus(env, 'movies', { status: 'in_progress', started_at: new Date().toISOString(), finished_at: null, error: null });
+    const payload = await buildMoviesHome(env);
+    await kvSet(env, CacheKeys.home('movies'), payload, TTL.home);
+    await updateHomeBuildStatus(env, 'movies', { status: 'completed', finished_at: new Date().toISOString() });
   } catch (err) {
     console.error('[Build Error] Movie Home:', err);
-    await updateHomeBuildStatus(env, 'movie', { status: 'failed', finished_at: new Date().toISOString(), error: String(err) });
+    await updateHomeBuildStatus(env, 'movies', { status: 'failed', finished_at: new Date().toISOString(), error: String(err) });
     throw err;
   }
 }
 
-export async function buildAndCacheTvHome(env: Env) {
+export async function buildAndCacheSeriesHome(env: Env) {
   try {
-    await updateHomeBuildStatus(env, 'tv', { status: 'in_progress', started_at: new Date().toISOString(), finished_at: null, error: null });
-    const payload = await buildTvHome(env);
-    await kvSet(env, CacheKeys.home('tv'), payload, TTL.home);
-    await updateHomeBuildStatus(env, 'tv', { status: 'completed', finished_at: new Date().toISOString() });
+    await updateHomeBuildStatus(env, 'series', { status: 'in_progress', started_at: new Date().toISOString(), finished_at: null, error: null });
+    const payload = await buildSeriesHome(env);
+    await kvSet(env, CacheKeys.home('series'), payload, TTL.home);
+    await updateHomeBuildStatus(env, 'series', { status: 'completed', finished_at: new Date().toISOString() });
   } catch (err) {
     console.error('[Build Error] TV Home:', err);
-    await updateHomeBuildStatus(env, 'tv', { status: 'failed', finished_at: new Date().toISOString(), error: String(err) });
+    await updateHomeBuildStatus(env, 'series', { status: 'failed', finished_at: new Date().toISOString(), error: String(err) });
     throw err;
   }
 }

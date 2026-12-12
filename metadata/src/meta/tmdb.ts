@@ -368,14 +368,14 @@ export async function getTmdbRecommendations(
 // ─── Normalize raw TMDB result → partial ContentItem (no spun_id) ─────────────
 
 export function normalizeTmdbResult(
-  raw:       TmdbSearchResult,
-  mediaType: ContentType
+  raw:  TmdbSearchResult,
+  type: ContentType
 ): Omit<ContentItem, 'spun_id'> {
   const title   = (raw.title || raw.name || '') as string;
   const dateStr = (raw.release_date || raw.first_air_date || '') as string;
 
   return {
-    type:   mediaType,
+    type,
     title,
     year:   extractYear(dateStr),
     rating: raw.vote_average

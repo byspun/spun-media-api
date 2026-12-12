@@ -30,12 +30,12 @@ import {
 } from '../meta/kitsu.js';
 import { linkKitsuId } from '../identity/resolver.js';
 import {
-  normalizeMovieInfo,
-  normalizeTvInfo,
+  normalizeMoviesInfo,
+  normalizeSeriesInfo,
   normalizeAnimeInfo,
   normalizeKitsuInfo,
   normalizeMovieboxInfo,
-  normalizeTvEpisodes,
+  normalizeSeriesEpisodes,
   anilistToItem,
   jsonResponse,
   errorResponse,
@@ -100,11 +100,11 @@ info.get('/:spunId', async (c) => {
   if (!row) return errorResponse('NOT_FOUND', 'Title not found.', 404);
 
   let payload: unknown;
-  if (row.content_type === 'movie' && row.tmdb_id) {
+  if (row.content_type === 'movies' && row.tmdb_id) {
     const movie = await getTmdbMovieDetail(c.env, row.tmdb_id);
     if (!movie) return errorResponse('UPSTREAM_ERROR', 'Could not fetch metadata.', 502);
 
-    const movieInfo = normalizeMovieInfo(spunId, movie);
+    const movieInfo = normalizeMoviesInfo(spunId, movie);
     try {
       movieInfo.part_of = await getMembershipSummaries(c.env, row, movie.belongs_to_collection);
     } catch (err) {
@@ -112,11 +112,11 @@ info.get('/:spunId', async (c) => {
     }
     payload = movieInfo;
 
-  } else if (row.content_type === 'tv' && row.tmdb_id) {
+  } else if (row.content_type === 'series' && row.tmdb_id) {
     const tv = await getTmdbTvDetail(c.env, row.tmdb_id);
     if (!tv) return errorResponse('UPSTREAM_ERROR', 'Could not fetch metadata.', 502);
 
-    const tvInfo = normalizeTvInfo(spunId, tv);
+    const tvInfo = normalizeSeriesInfo(spunId, tv);
     try {
       tvInfo.part_of = await getMembershipSummaries(c.env, row);
     } catch (err) {
@@ -189,11 +189,11 @@ info.get('/:spunId/episodes', async (c) => {
   const row = await getBySpunId(c.env, spunId);
   if (!row) return errorResponse('NOT_FOUND', 'Title not found.', 404);
 
-  if (row.content_type === 'movie') {
+  if (row.content_type === 'movies') {
     return errorResponse('INVALID_TYPE', 'Movies do not have episodes.', 400);
   }
 
-  if (row.content_type === 'tv' && row.tmdb_id) {
+  if (row.content_type === 'series' && row.tmdb_id) {
     const tv = await getTmdbTvDetail(c.env, row.tmdb_id);
     if (!tv) return errorResponse('UPSTREAM_ERROR', 'Could not fetch metadata.', 502);
 
@@ -222,7 +222,7 @@ info.get('/:spunId/episodes', async (c) => {
       });
     }
 
-    const payload = normalizeTvEpisodes(spunId, detailedSeasons);
+    const payload = normalizeSeriesEpisodes(spunId, detailedSeasons);
     const ttl     = tv.status === 'Returning Series' ? TTL.episodesAiring : TTL.episodes;
     await kvSet(c.env, cacheKey, payload, ttl);
     return jsonResponse(payload);
@@ -285,7 +285,7 @@ info.get('/:spunId/episodes', async (c) => {
             if (detail) details.push({ season: detail, airingFilter: isAiring });
           });
         }
-        const payload = normalizeTvEpisodes(spunId, details);
+        const payload = normalizeSeriesEpisodes(spunId, details);
         if (payload.seasons.length || season) {
           const ttl = isAiring ? TTL.episodesAiring : TTL.episodes;
           await kvSet(c.env, cacheKey, payload, ttl);
@@ -334,9 +334,9 @@ info.get('/:spunId/cast', async (c) => {
 
   let cast: Array<{ image: string | null; character: string | null; name: string }> = [];
 
-  if ((row.content_type === 'movie' || row.content_type === 'tv') && row.tmdb_id) {
+  if ((row.content_type === 'movies' || row.content_type === 'series') && row.tmdb_id) {
     // Fetch full credits directly
-    const data = await (row.content_type === 'movie'
+    const data = await (row.content_type === 'movies'
       ? getTmdbMovieDetail(c.env, row.tmdb_id)
       : getTmdbTvDetail(c.env, row.tmdb_id));
 

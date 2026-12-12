@@ -98,7 +98,7 @@ export async function getBySpunIds(
 export async function getByTmdbId(
   env:     Env,
   tmdbId:  number,
-  type:    'movie' | 'tv'
+  type:    ContentType
 ): Promise<MediaTitleRow | null> {
   const cacheKey = `row:tmdb:${type}:${tmdbId}`;
   const cached   = await kvGet<MediaTitleRow>(env, cacheKey);
@@ -164,7 +164,7 @@ export async function getByKitsuId(
 export async function getByMovieboxId(
   env: Env,
   movieboxId: string,
-  type?: 'movie' | 'tv' | 'anime',
+  type?: ContentType,
 ): Promise<MediaTitleRow | null> {
   const cacheKey = `row:moviebox:${movieboxId}`;
   const cached = await kvGet<MediaTitleRow>(env, cacheKey);
@@ -239,7 +239,7 @@ export async function getByTvdbId(
   const sql = getDb(env);
   const rows = await sql`
     SELECT * FROM media_titles
-    WHERE tvdb_id = ${tvdbId} AND content_type = 'tv'
+    WHERE tvdb_id = ${tvdbId} AND content_type = 'series'
     LIMIT 1
   `;
   if (!rows.length) return null;
@@ -275,7 +275,7 @@ export async function getByImdbId(
 export async function resolveFromMoviebox(
   env: Env,
   movieboxId: string,
-  type: 'movie' | 'tv' | 'anime',
+  type: ContentType,
   title: string,
   params: { year?: number | null; rating?: number | null; posterPath?: string | null } = {},
 ): Promise<MediaTitleRow> {
@@ -340,7 +340,7 @@ export async function resolveFromMoviebox(
 export async function resolveFromTmdb(
   env:    Env,
   tmdbId: number,
-  type:   'movie' | 'tv',
+  type:   ContentType,
   title:  string,
   params: {
     imdbId?: string | null;
@@ -646,7 +646,7 @@ export async function getBySlugs(
 export async function batchResolveFromTmdb(
   env:   Env,
   items: Array<{ id: number; title: string; summary?: TitleSummary }>,
-  type:  'movie' | 'tv'
+  type:  ContentType
 ): Promise<MediaTitleRow[]> {
   if (!items.length) return [];
 

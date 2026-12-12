@@ -28,9 +28,9 @@ export interface SummaryBackfillResult {
   quarantined_spun_ids: string[];
 }
 
-function tmdbSummary(detail: Awaited<ReturnType<typeof getTmdbMovieDetail>> | Awaited<ReturnType<typeof getTmdbTvDetail>>, type: 'movie' | 'tv'): SummaryValues | null {
+function tmdbSummary(detail: Awaited<ReturnType<typeof getTmdbMovieDetail>> | Awaited<ReturnType<typeof getTmdbTvDetail>>, wire: 'movie' | 'tv'): SummaryValues | null {
   if (!detail) return null;
-  const date = type === 'movie'
+  const date = wire === 'movie'
     ? (detail as NonNullable<Awaited<ReturnType<typeof getTmdbMovieDetail>>>).release_date
     : (detail as NonNullable<Awaited<ReturnType<typeof getTmdbTvDetail>>>).first_air_date;
   return {
@@ -41,11 +41,11 @@ function tmdbSummary(detail: Awaited<ReturnType<typeof getTmdbMovieDetail>> | Aw
 }
 
 async function lookupSummary(env: Env, row: MediaTitleRow): Promise<SummaryValues | null> {
-  if (row.content_type === 'movie' && row.tmdb_id) {
+  if (row.content_type === 'movies' && row.tmdb_id) {
     return tmdbSummary(await getTmdbMovieDetail(env, row.tmdb_id), 'movie');
   }
 
-  if (row.content_type === 'tv' && row.tmdb_id) {
+  if (row.content_type === 'series' && row.tmdb_id) {
     return tmdbSummary(await getTmdbTvDetail(env, row.tmdb_id), 'tv');
   }
 

@@ -3,6 +3,7 @@
 
 import type {
   ContentItem,
+  ContentType,
   MediaTitleRow,
   MembershipSummary,
   RelatedGroup,
@@ -42,7 +43,7 @@ async function buildCollectionGroup(
   const rows = await batchResolveFromTmdb(
     env,
     parts.map((part) => ({ id: part.id, title: part.title })),
-    'movie'
+    'movies'
   );
   const rowByTmdbId = new Map(rows.map((row) => [Number(row.tmdb_id), row]));
 
@@ -51,7 +52,7 @@ async function buildCollectionGroup(
     if (!row) return [];
 
     return [{
-      ...tmdbResultToItem(part, row.spun_id, 'movie'),
+      ...tmdbResultToItem(part, row.spun_id, 'movies'),
       position:   index + 1,
       role:       null,
       note:       null,
@@ -72,7 +73,7 @@ async function buildCollectionGroup(
 
 async function seedFranchiseRows(
   env: Env,
-  type: 'movie' | 'tv' | 'anime',
+  type: ContentType,
   entries: Array<{ title: string; primary_id: number }>
 ): Promise<MediaTitleRow[]> {
   const sql = getDb(env);
@@ -165,13 +166,13 @@ export async function getRelationshipGroups(
 ): Promise<RelatedGroup[]> {
   let collectionRef = knownCollection;
 
-  if (row.content_type === 'movie' && collectionRef === undefined && row.tmdb_id) {
+  if (row.content_type === 'movies' && collectionRef === undefined && row.tmdb_id) {
     const movie = await getTmdbMovieDetail(env, row.tmdb_id);
     collectionRef = movie?.belongs_to_collection ?? null;
   }
 
   const [collection, franchise] = await Promise.all([
-    row.content_type === 'movie'
+    row.content_type === 'movies'
       ? buildCollectionGroup(env, collectionRef ?? null)
       : Promise.resolve(null),
     buildFranchiseGroup(env, row),
